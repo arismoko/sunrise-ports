@@ -19,15 +19,16 @@ use crate::config::{
     update_local_settings,
 };
 use crate::rules::{
-    SilenceProfile, TooltipFlags, gray_translate, listen_message, silence_reason, sound_parts,
+    SilenceProfile, TooltipFlags, gray_translate, level_event_sound, listen_message,
+    silence_reason, sound_parts,
 };
 use mod_api::{
     ClientHost, ClientPlayerLoggingOutEvent, ClientTickPostEvent, ConfigEvent, ConfigSnapshot,
     EquipmentSlot, Flow, Hooks, Host, HostSide, ItemTooltipEvent, PayloadId,
     PlayLevelSoundAtEntityEvent, PlayLevelSoundAtPositionEvent, PlaySoundEvent,
     PlayerLoggedInEvent, PlayerLoggedOutEvent, RegisterClientCommandsEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, ServerHost, ServerStoppingEvent, SettingChangedEvent,
-    SoundSource, ToClient,
+    Registrar, RegistrationContext, ServerHost, ServerLevelEventEvent, ServerStoppingEvent,
+    SettingChangedEvent, SoundSource, ToClient,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +60,7 @@ fn send_settings_to(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
 fn handle_server_level_sound(
     host: &mut dyn ServerHost,
     sound_id: &str,
-    source: SoundSource,
+    source: Option<SoundSource>,
 ) -> Flow {
     let settings = local_settings();
     let (path, _) = sound_parts(sound_id);
@@ -81,7 +82,7 @@ fn handle_server_level_sound(
         eprintln!("[badwithernocookie] Sound is {path}");
     }
 
-    if let Some(reason) = silence_reason(sound_id, Some(source), &settings, &SilenceProfile::NONE) {
+    if let Some(reason) = silence_reason(sound_id, source, &settings, &SilenceProfile::NONE) {
         if settings.debug_mode {
             eprintln!("[badwithernocookie] {reason}");
         }
@@ -200,7 +201,23 @@ impl Hooks for BadWitherNoCookie {
         }
         let sound_id = event.sound.to_string();
         let source = *event.source;
-        handle_server_level_sound(server, &sound_id, source)
+        handle_server_level_sound(server, &sound_id, Some(source))
+    }
+
+    /// Global level events (wither spawn 1023, dragon death 1028, End portal 1038) and sound
+    /// level events reach vanilla clients as packets, so they are judged and canceled here.
+    fn server_level_event(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut ServerLevelEventEvent<'_>,
+    ) -> Flow {
+        if !host.on(MOD_ID) {
+            return Flow::Continue;
+        }
+        match level_event_sound(event.id) {
+            Some(path) => handle_server_level_sound(host, path, None),
+            None => Flow::Continue,
+        }
     }
 
     fn play_level_sound_at_entity(
@@ -216,7 +233,7 @@ impl Hooks for BadWitherNoCookie {
         }
         let sound_id = event.sound.to_string();
         let source = *event.source;
-        handle_server_level_sound(server, &sound_id, source)
+        handle_server_level_sound(server, &sound_id, Some(source))
     }
 
     fn play_sound(&self, _host: &mut dyn ClientHost, event: &mut PlaySoundEvent<'_>) {

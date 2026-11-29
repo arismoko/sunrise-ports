@@ -11,6 +11,7 @@ A Sunrise 26.3 port of [Bad Wither No Cookie - Reloaded](https://gitlab.com/kree
 - **Silence All (`bwncr:silence_all`)**: surround a Book of Silence with 8 diamonds to silence every sound in every category for the wearer, including music, jukebox records, and UI.
 - **Gray item tooltips**: displays explanatory tooltips on Silence books and headwear carrying Silence enchantments.
 - **Operator & client commands**: `/bad_wither_no_cookie_reloaded` and `/bwncr` (permission level 2 on servers: `show`, `<option> [true|false]`, `toggle <option>`, `all <true|false>`, `silenceUs [list|add|remove|clear]`, `listen`, `listen mute <sound>`), plus client-side `/bwncr listen` and `/bwncr listen mute <sound>`.
+- **Server-side level events**: the server cancels the global Wither spawn (1023), Ender Dragon death (1028) and End Portal (1038) level events and other sound level events (1000–1048) that your toggles or `silenceUs` list silence, so vanilla clients stay quiet too. (`silenceDragon` also covers the End portal sound.)
 - **Optional server sync**: servers broadcast active settings over the optional `bwncr:settings` channel so modded clients apply server rules while vanilla clients can still join.
 - **Translations & configuration**: includes `en_us`, `es_ar`, `pt_br`, and `ru_ru` translations, hot-reloaded `config/badwithernocookie-common.toml`, and toggle controls in **Options → Mods → Bad Wither No Cookie - Reloaded**.
 
@@ -18,7 +19,6 @@ Works on the client, on the server, or both.
 
 ## Differences from the original
 
-- Server-side silencing of global level events (1023 Wither spawn, 1028 Ender Dragon death, 1038 End Portal spawn) and sound-only level events (1000–1054) for vanilla clients without the mod is not available yet; clients with the mod installed silence all of them (gap: [sunrise-org/sunrise#5597](https://github.com/sunrise-org/sunrise/issues/5597)).
 - Per-player server-side sound filtering (so Silence books worn on headwear silence sounds for vanilla clients without affecting other players) is not available yet because server level-sound hooks cancel level-wide; clients with the mod installed filter per wearer (gap: sunrise-org/sunrise#4773).
 - The `silenceUs` string list cannot be edited in **Options → Mods** (which shows the 6 boolean toggles); edit `silenceUs` with `/bwncr silenceUs`, `/bwncr listen mute <sound>`, or `config/badwithernocookie-common.toml` (gap: sunrise-org/sunrise#1174).
 - The config file is named `config/badwithernocookie-common.toml` (matching the Sunrise mod id) rather than `config/bwncr-common.toml`, and no separate `.example.cf` file is written.
