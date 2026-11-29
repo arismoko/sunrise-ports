@@ -26,9 +26,13 @@
 //!   `carryon/scripts/*.json` may match a block or mob, skip checks, add conditions on the player, run commands
 //!   on pickup, each carried tick and placement, and change how the carried thing is drawn.
 //!
-//! Not ported: picking up players (a player can't be a vehicle on this engine), the raised arms and a script's
-//! arm rotations (the arm pose hooks aren't asked for an empty hand), Game Stages pickup conditions (without
-//! Game Stages the original passes them all), the model overrides.
+//! - Arms (`CarriedObjectRender` / the player model mixin): `living_model_posed` fires after every vanilla posing
+//!   step (item, swing, crouch, bob), so a carrying player's arms (and the arms of their armour models) are set
+//!   forward there and nothing vanilla runs afterwards.
+//!
+//! Not ported: picking up players (a player can't be a vehicle on this engine), a script's arm rotations (read,
+//! not applied), Game Stages pickup conditions (without Game Stages the original passes them all), the model
+//! overrides.
 
 mod config;
 mod scripts;
@@ -42,11 +46,12 @@ use mod_api::{
     ActiveEffect, AddServerReloadListenersEvent, AttachmentCodec, AttachmentDescriptor,
     AttachmentKey, AttackEntityEvent, BlockPos, BlockUpdateFlags, BreakBlockEvent, CameraType,
     ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, CommandSource, Compound,
-    Direction, EntityInteractEvent, EntityRef, FileToIdConverter, Flow, GameMode, GuiEntity,
-    GuiEntityLook, GuiEntityView, Hand, HitHost, Holder, Hooks, Host, HostBlockStates, HostSide,
-    HudMode, IPayloadContext, IPayloadHandler, Identifier, InteractionResult, ItemDisplayContext,
-    ItemKey, ItemStack, KeyRegistration, LeftClickBlockEvent, LivingDeathEvent,
-    LivingIncomingDamageEvent, LivingRef, MainHand, MobCategory, MouseScrollingEvent, PayloadBytes,
+    Direction, EntityInteractEvent, EntityRef, EntityRenderState, FileToIdConverter, Flow,
+    FrameModel, FrameModelPoseEdit, GameMode, GuiEntity, GuiEntityLook, GuiEntityView, Hand,
+    HitHost, Holder, Hooks, Host, HostBlockStates, HostSide, HudMode, HumanoidPart,
+    IPayloadContext, IPayloadHandler, Identifier, InteractionResult, ItemDisplayContext, ItemKey,
+    ItemStack, KeyRegistration, LeftClickBlockEvent, LivingDeathEvent, LivingIncomingDamageEvent,
+    LivingRef, LoopContext, MainHand, MobCategory, MouseScrollingEvent, PartPose, PayloadBytes,
     PayloadHandleError, PayloadId, PlacementContext, PlacementSource, PlayerRef,
     PlayerSwitchHotbarSlotPreEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
     ReloadContext, RemovalReason, RenderGuiPostEvent, RenderHandEvent, RenderPlayerPostEvent,
@@ -1690,6 +1695,18 @@ fn script_transform(
     draw.translate(centre.map(|c| -c));
 }
 
+/// How far a carrying player's arms are raised (`xRot`, radians: about 57 degrees forward).
+const ARMS_FORWARD: f32 = -1.0;
+/// How far each arm turns in toward the carried thing (`yRot`, radians).
+const ARMS_INWARD: f32 = 0.15;
+
+/// An arm's pose while carrying: held forward and a little inward, keeping its position and scale.
+fn carried_arm(mut pose: PartPose, left: bool) -> PartPose {
+    pose.x_rot = ARMS_FORWARD;
+    pose.y_rot = if left { ARMS_INWARD } else { -ARMS_INWARD };
+    pose
+}
+
 /// The block a script draws instead of the carried one (its default state), if it names one.
 fn render_block(render: Option<&scripts::Render>) -> Option<String> {
     render.and_then(|r| r.name_block.clone())
@@ -2033,6 +2050,31 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    /// The raised arms: both arms forward at the final pose stage, after vanilla's item, swing, crouch and bob
+    /// steps. Each model of a draw is posed (the body, and armour models with arms of their own), so the armour
+    /// follows the arms; a model without arm parts is left alone.
+    fn living_model_posed(
+        &self,
+        _context: &dyn LoopContext,
+        entity: &EntityRenderState,
+        _layer: &str,
+        model: &mut dyn FrameModelPoseEdit,
+    ) {
+        if !lock(shown()).contains_key(&entity.id) {
+            return;
+        }
+        for (arm, left) in [
+            (HumanoidPart::RightArm, false),
+            (HumanoidPart::LeftArm, true),
+        ] {
+            let Some(part) = model.part(arm.model_name()) else {
+                continue;
+            };
+            let (index, pose) = (part.index, carried_arm(part.pose(), left));
+            model.set_pose(index, pose);
+        }
+    }
+
     /// CarriedObjectRender.drawFirstPerson: the carried block in both hands, in place of the hands.
     fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
         let Some(Carried { what, render }) = lock(shown())
@@ -2204,6 +2246,19 @@ mod tests {
         assert_eq!(
             merge_placement("minecraft:chest[type=left]", "minecraft:stone", &listed),
             "minecraft:chest[type=left]"
+        );
+    }
+
+    #[test]
+    fn carried_arms_point_forward_and_in() {
+        let at_rest = PartPose::default();
+        let (right, left) = (carried_arm(at_rest, false), carried_arm(at_rest, true));
+        assert_eq!((right.x_rot, left.x_rot), (ARMS_FORWARD, ARMS_FORWARD));
+        assert!(right.y_rot < 0.0 && left.y_rot > 0.0);
+        assert_eq!(right.y_rot, -left.y_rot);
+        assert_eq!(
+            (right.z_rot, right.x_scale),
+            (at_rest.z_rot, at_rest.x_scale)
         );
     }
 
