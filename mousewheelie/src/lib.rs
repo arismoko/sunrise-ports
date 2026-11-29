@@ -4,8 +4,8 @@
 //! drop and sort with modifier clicks and the middle button, and refill an emptied hotbar slot.
 //!
 //! Every action is ordinary container clicks submitted through `MenuRef::click`, so it works on any
-//! server. Screen hooks cannot submit clicks (they borrow the host read-only), so each action is
-//! queued and sent on the next client tick.
+//! server. Each action is queued by the screen hook and sent on the next client tick, once per
+//! tick, after the screen's own click has been cancelled.
 
 mod logic;
 
@@ -217,7 +217,7 @@ impl Hooks for Mod {
     /// (Ctrl), or the matching kinds (Space).
     fn screen_mouse_scrolled_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if !host.on(MOD_ID) || !enabled(host, &SCROLLING) {
@@ -255,7 +255,7 @@ impl Hooks for Mod {
     /// Modified left presses move or drop; the middle button sorts the part under the pointer.
     fn screen_mouse_button_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         if !host.on(MOD_ID) || !(event.button == 0 || event.button == 2) {
@@ -315,7 +315,7 @@ impl Hooks for Mod {
     /// Dragging with the modifiers held does the same on each slot crossed.
     fn screen_mouse_dragged_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseDraggedPreEvent<'_>,
     ) -> Flow {
         let last = {
@@ -344,7 +344,7 @@ impl Hooks for Mod {
     /// The release of a press this mod took must not click.
     fn screen_mouse_button_released_pre(
         &self,
-        _host: &dyn ClientHost,
+        _host: &mut dyn ClientHost,
         _event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
         let mut rt = runtime();

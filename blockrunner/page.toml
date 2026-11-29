@@ -12,7 +12,6 @@ Differences from the original:
 
 - On the client, the speed reaches the player after the server's next movement-speed update; the original also sets it on the player's own side at once (sunrise-org/sunrise#5343).
 - Steady Field of View takes the effect scale from the value the game passes to mods, which has no separate scale (sunrise-org/sunrise#5344).
-- The server sends its speed table to players through the mod's own channel until Sunrise sends data maps to clients (sunrise-org/sunrise#1097).
 - A block with a speed ignores the slowness of soul sand and honey blocks only, not a modded block's own speed factor (sunrise-org/sunrise#5345).
 
 A port of Block Runner by Fuzs, under the MPL-2.0 licence.

@@ -9,13 +9,17 @@ pub const TOAST_ICON_CHARGING: &str = "battery_toast_charging";
 pub const TOAST_ICON_DRAINING: &str = "battery_toast_draining";
 pub const TOAST_ICON_CRITICAL: &str = "battery_toast_critical";
 
-pub fn toast_icon_id(notification: BatteryNotification) -> Identifier {
+/// A toast icon is one level of vanilla's `DynamicTexture`: no mip chain.
+const TOAST_ICON_MIP_LEVELS: u32 = 1;
+
+/// The dynamic texture id of `notification`'s toast icon, `None` if the id is refused.
+pub fn toast_icon_id(notification: BatteryNotification) -> Option<Identifier> {
     let path = match notification {
         BatteryNotification::Charging => TOAST_ICON_CHARGING,
         BatteryNotification::Discharging => TOAST_ICON_DRAINING,
         BatteryNotification::Critical => TOAST_ICON_CRITICAL,
     };
-    Identifier::from_parts(MOD_ID, path).expect("static valid identifier")
+    Identifier::from_parts(MOD_ID, path).ok()
 }
 
 /// Draw Dynamic FPS HUD elements (`HudInfoRenderer.renderInfo`):
@@ -137,10 +141,11 @@ pub fn ensure_toast_icons_registered(host: &mut dyn ClientHost) -> bool {
     ];
     let mut ok = true;
     for (kind, rgba) in icons {
-        let id = toast_icon_id(kind);
-        if host.create_dynamic_texture(&id, 16, 16, &rgba).is_err() {
-            ok = false;
-        }
+        let created = toast_icon_id(kind).is_some_and(|id| {
+            host.create_dynamic_texture(&id, 16, 16, TOAST_ICON_MIP_LEVELS, &rgba)
+                .is_ok()
+        });
+        ok &= created;
     }
     ok
 }
@@ -195,6 +200,17 @@ pub fn generate_toast_icon_rgba(kind: BatteryNotification) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_toast_icon_has_a_valid_id() {
+        for kind in [
+            BatteryNotification::Charging,
+            BatteryNotification::Discharging,
+            BatteryNotification::Critical,
+        ] {
+            assert!(toast_icon_id(kind).is_some());
+        }
+    }
 
     #[test]
     fn toast_icon_rgba_buffers_have_exact_16x16_size() {

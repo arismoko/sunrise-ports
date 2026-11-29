@@ -1751,6 +1751,15 @@ fn rope_and_nail_shapes() -> BlockShapes {
     }
 }
 
+/// A Comforts block with its block item, named under `item.comforts.<path>` as upstream's
+/// language files key it (`use_block_description_prefix` false, as a plain
+/// `new BlockItem(block, new Item.Properties())` has), not under `block.comforts.<path>`.
+fn comforts_block(id: &str, template: &str) -> Block {
+    let mut block = Block::new(id, template).with_item(true);
+    block.use_block_description_prefix = false;
+    block
+}
+
 // --- Mod Hooks ---
 
 #[derive(Default)]
@@ -1907,11 +1916,10 @@ impl Hooks for ComfortsMod {
 
         for color in COLORS {
             // Sleeping bag: red_bed template gives facing/part/occupied + bed class.
-            let mut bag = Block::new(
-                format!("{MOD_ID}:sleeping_bag_{color}"),
+            let mut bag = comforts_block(
+                &format!("{MOD_ID}:sleeping_bag_{color}"),
                 "minecraft:red_bed",
-            )
-            .with_item(true);
+            );
             bag.properties = BlockProperties {
                 hardness: Some(0.1),
                 explosion_resistance: Some(0.1),
@@ -1929,8 +1937,7 @@ impl Hooks for ComfortsMod {
             let _ = event.register(bag);
 
             // Hammock: red_bed template + custom waterlogged & hammock shapes.
-            let mut ham = Block::new(format!("{MOD_ID}:hammock_{color}"), "minecraft:red_bed")
-                .with_item(true);
+            let mut ham = comforts_block(&format!("{MOD_ID}:hammock_{color}"), "minecraft:red_bed");
             ham.properties = BlockProperties {
                 hardness: Some(0.1),
                 explosion_resistance: Some(0.1),
@@ -1949,8 +1956,7 @@ impl Hooks for ComfortsMod {
         }
 
         // Rope and Nail: stone template with facing, supporting, waterlogged, no occlusion.
-        let mut rope =
-            Block::new(format!("{MOD_ID}:rope_and_nail"), "minecraft:stone").with_item(true);
+        let mut rope = comforts_block(&format!("{MOD_ID}:rope_and_nail"), "minecraft:stone");
         rope.properties = BlockProperties {
             hardness: Some(0.2),
             explosion_resistance: Some(0.2),
@@ -2218,7 +2224,7 @@ impl Hooks for ComfortsMod {
 
     fn screen_key_pressed_post(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPostEvent<'_>,
     ) -> Flow {
         // InBedChatScreen reports screen.id == "chat"; check that the local player is actually
@@ -2283,6 +2289,43 @@ impl Hooks for ComfortsMod {
                 CreativeTabPlacement::Last,
                 ItemStack::of(k.rope_and_nail_item),
                 CreativeTabVisibility::Both,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_blocks_name_their_items_under_item_keys() {
+        let bag = comforts_block("comforts:sleeping_bag_red", "minecraft:red_bed");
+        assert!(bag.item);
+        assert!(!bag.use_block_description_prefix);
+        let rope = comforts_block("comforts:rope_and_nail", "minecraft:stone");
+        assert!(rope.item);
+        assert!(!rope.use_block_description_prefix);
+    }
+
+    #[test]
+    fn en_us_names_every_block_item_under_the_item_key() {
+        let lang: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/comforts/lang/en_us.json"))
+                .expect("en_us.json parses");
+        let mut ids: Vec<String> = vec!["rope_and_nail".into()];
+        for color in COLORS {
+            ids.push(format!("sleeping_bag_{color}"));
+            ids.push(format!("hammock_{color}"));
+        }
+        for id in ids {
+            assert!(
+                lang.get(format!("item.{MOD_ID}.{id}")).is_some(),
+                "missing item.{MOD_ID}.{id}"
+            );
+            assert!(
+                lang.get(format!("block.{MOD_ID}.{id}")).is_none(),
+                "unexpected block.{MOD_ID}.{id}"
             );
         }
     }

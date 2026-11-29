@@ -16,7 +16,7 @@ use crate::config::{
 };
 use crate::hud::{ensure_toast_icons_registered, render_hud, toast_icon_id};
 use crate::state::{
-    AtomicVolumeTable, ClickIgnoreTracker, HostEffects, IdleTracker, PowerStateInput,
+    AtomicVolumeTable, ClickIgnoreTracker, HostEffects, IdleTracker, LimitInput, PowerStateInput,
     SmoothVolumeTracker, desired_effects, limit_for, resolve_power_state,
 };
 use mod_api::{
@@ -162,7 +162,7 @@ impl Runtime {
             vec![Text::literal(current_charge.to_string())],
         ));
         if self.toast_icons_registered {
-            toast.icon = Some(ToastIcon::Sprite(toast_icon_id(kind)));
+            toast.icon = toast_icon_id(kind).map(ToastIcon::Sprite);
         }
         if let Ok(token) = Identifier::from_parts(MOD_ID, "battery") {
             toast.kind = Some(token);
@@ -320,9 +320,9 @@ impl Hooks for DynamicFps {
         persist_config_file(host, &text);
     }
 
-    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+    fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
         if event.screen.mod_screen == Some(MOD_ID) {
-            screen::mount(event);
+            screen::mount(host, event);
         }
     }
 
@@ -349,7 +349,15 @@ impl Hooks for DynamicFps {
 
         let state = rt.update_state(now_ms);
 
-        event.limit = limit_for(event.limit, state, &rt.config, rt.has_rendered_first_frame);
+        let input = LimitInput {
+            original: event.limit,
+            state,
+            has_rendered_first_frame: rt.has_rendered_first_frame,
+            in_world: event.in_world,
+            reload_overlay_visible: host.reload_overlay_visible(),
+            active: rt.config.enabled && !rt.disabled_by_user,
+        };
+        event.limit = limit_for(&rt.config, input);
     }
 
     fn render_frame_pre(&self, host: &mut dyn ClientHost, _event: &mut RenderFramePreEvent) {

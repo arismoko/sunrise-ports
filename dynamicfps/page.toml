@@ -2,7 +2,8 @@ summary = "Reduces frame rate and audio volume while the game window is unfocuse
 description = """
 Dynamic FPS lowers the game's frame rate and audio volume when you are not actively looking at it, cutting GPU, CPU, and battery use in the background:
 
-- **Per-state frame rate caps**: configure separate FPS targets for **Unfocused** (1 FPS default), **Invisible / Minimized** (0 / 1 FPS default), **Idle** (10 FPS default), **On Battery** (unlimited default), and **Hovered** (60 FPS default). A lower frame rate limit is never raised, and one frame renders immediately on entering a low-FPS state so HUD changes appear without delay.
+- **Per-state frame rate caps**: configure separate FPS targets for **Unfocused** (1 FPS default), **Invisible / Minimized** (0 / 1 FPS default), **Idle** (10 FPS default), **On Battery** (unlimited default), and **Hovered** (60 FPS default). A target replaces the game's own limit (raising it above vanilla's menu and idle throttles too; `0` skips rendering while the game keeps ticking), and one frame renders immediately on entering a low-FPS state so HUD changes appear without delay.
+- **Uncap Menu FPS and resource reloads**: `uncap_menu_frame_rate` in `config/dynamicfps.toml` lifts the game's menu frame rate limit while no world is open; during a resource reload's overlay the game's own limit applies, so the reload is never throttled or skipped.
 - **Hover and occlusion detection**: an unfocused window under the pointer uses the **Hovered** state, and a fully hidden (occluded) window uses **Invisible**, as the window system reports them.
 - **Per-state VSync and graphics options**: each state can force VSync on or off and a **Graphics Options** preset (`Reduced`: fast clouds; `Minimal`: no clouds and no view bobbing) for the session only, never written to `options.txt`.
 - **Held toasts**: with **Show Toasts** off, incoming toasts wait in the queue and show once the state allows them.
@@ -18,8 +19,6 @@ Client-side only: works in single player and on any multiplayer server.
 
 Differences from the original:
 
-- The frame rate hook can only lower the engine's cap and ignores values below 1, so `0` FPS (default for Invisible) renders at 1 FPS instead of skipping frames completely, and **Uncap Menu FPS** / bypassing vanilla's built-in idle throttle cannot raise the cap (gap: [sunrise-org/sunrise#5550](https://github.com/sunrise-org/sunrise/issues/5550)).
-- World rendering behind an unfinished resource-reload overlay is not skipped (gap: [sunrise-org/sunrise#5555](https://github.com/sunrise-org/sunrise/issues/5555)).
 - Per-category sound multipliers beyond Master are edited in `config/dynamicfps.toml`, not on the config screen.
 - `run_garbage_collector` does not apply because Sunrise is native Rust with no JVM garbage collector.
 - Hardware battery polling reads Linux `/sys/class/power_supply`; on other platforms, mock battery mode is available.

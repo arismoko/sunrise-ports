@@ -23,11 +23,12 @@ use mod_api::client::hud_layout::Blend;
 use mod_api::{
     BlockFace, BlockHit, BlockPos, CameraDistanceEvent, CameraPositionEvent, CameraType,
     CameraTypeCycleEvent, ClientHost, ClientPickEvent, ClientTickPreEvent, ClipBlock, ClipFluid,
-    ComputeCameraAnglesEvent, ComputeFovEvent, CrosshairTarget, DrawContext, EntityRef, Flow,
-    GuiCanvas, GuiDrawError, GuiSpriteRegion, Hand, Hooks, Host, HudMode, ItemStack,
-    KeyConflictContext, KeyRegistration, LevelRef, ModKeyMappingRef, MovementInputUpdateEvent,
-    PlaySoundEvent, PlayerTurnEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
-    RenderGuiPostEvent, RenderPlayerPreEvent, SettingChangedEvent, VanillaKeyMappingRef,
+    ClipOutcome, CollisionContext, ComputeCameraAnglesEvent, ComputeFovEvent, CrosshairTarget,
+    DrawContext, EntityRef, Flow, GuiCanvas, GuiDrawError, GuiSpriteRegion, Hand, Hooks, Host,
+    HudMode, ItemStack, KeyConflictContext, KeyRegistration, LevelRef, ModKeyMappingRef,
+    MovementInputUpdateEvent, PlaySoundEvent, PlayerTurnEvent, RegisterGuiLayersEvent, Registrar,
+    RegistrationContext, RenderGuiPostEvent, RenderPlayerPreEvent, SettingChangedEvent,
+    VanillaKeyMappingRef,
 };
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -312,7 +313,17 @@ fn ray_block(
     let unit = pick::normalized(math::sub(to, from))?;
     let mut start = from;
     loop {
-        let hit = level.clip(host, start, to, ClipBlock::Outline, ClipFluid::None)?;
+        // A miss, an unloaded column and a level that cannot answer all end the search.
+        let Ok(ClipOutcome::Hit(hit)) = level.clip(
+            host,
+            start,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::None,
+            CollisionContext::Empty,
+        ) else {
+            return None;
+        };
         if hit.miss {
             return None;
         }
@@ -860,10 +871,19 @@ impl Hooks for ShoulderSurfing {
                 .map(|c| {
                     let from = math::add(eye, *c);
                     let to = math::add(from, full);
-                    level
-                        .clip(host, from, to, ClipBlock::Collider, ClipFluid::None)
-                        .filter(|h| !h.miss)
-                        .map(|h| math::length(math::sub(h.location, from)) / length)
+                    match level.clip(
+                        host,
+                        from,
+                        to,
+                        ClipBlock::Collider,
+                        ClipFluid::None,
+                        CollisionContext::Empty,
+                    ) {
+                        Ok(ClipOutcome::Hit(h)) if !h.miss => {
+                            Some(math::length(math::sub(h.location, from)) / length)
+                        }
+                        _ => None,
+                    }
                 })
                 .collect();
             fraction = camera::zoom_fraction(&hits);

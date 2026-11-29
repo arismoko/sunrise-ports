@@ -54,30 +54,56 @@ pub fn resolve_power_state(input: PowerStateInput) -> PowerState {
     }
 }
 
-/// Frame rate cap to apply for `state`.
+/// What the frame rate decision of one frame depends on besides the config.
+#[derive(Clone, Copy, Debug)]
+pub struct LimitInput {
+    /// The limit the game is about to use.
+    pub original: i32,
+    pub state: PowerState,
+    /// `false` right after entering a state, so one frame renders at once.
+    pub has_rendered_first_frame: bool,
+    pub in_world: bool,
+    /// A resource reload's overlay is up (`ClientHost::reload_overlay_visible`).
+    pub reload_overlay_visible: bool,
+    /// The mod is active (enabled and not switched off by the player).
+    pub active: bool,
+}
+
+/// The answer to `framerate_limit`, which takes the game's place.
 ///
-/// Sunrise's `framerate_limit` hook only lowers the limit and ignores values below 1,
-/// so a configured target of `0` clamps to `1` FPS and `>= 260` leaves `original` intact.
-/// When `has_rendered_first_frame` is `false` after entering a throttled state, one frame
-/// renders immediately so HUD status changes appear without waiting a full second.
-pub fn limit_for(
-    original: i32,
-    state: PowerState,
-    config: &DynamicFpsConfig,
-    has_rendered_first_frame: bool,
-) -> i32 {
-    let base = original.max(1);
+/// - While a reload overlay is up the game's limit stands: the overlay's own frames drive the
+///   reload, so throttling or skipping them would stall it.
+/// - `Focused` keeps the game's limit, except that **Uncap Menu FPS** lifts it to unlimited
+///   while no world is open.
+/// - A target of `260` (unlimited) leaves the game's limit alone.
+/// - Any other target replaces the game's limit, above its throttles too, and `0` returns `0`:
+///   skip the frame's render.
+/// - When `has_rendered_first_frame` is `false` after entering a throttled state, one frame
+///   renders at the game's limit so HUD status changes appear without waiting.
+pub fn limit_for(config: &DynamicFpsConfig, input: LimitInput) -> i32 {
+    let LimitInput {
+        original,
+        state,
+        has_rendered_first_frame,
+        in_world,
+        reload_overlay_visible,
+        active,
+    } = input;
+    if reload_overlay_visible {
+        return original;
+    }
     if state == PowerState::Focused {
-        return base;
+        return if active && config.uncap_menu_frame_rate && !in_world {
+            NO_FRAME_RATE_LIMIT
+        } else {
+            original
+        };
     }
     let target = config.state(state).frame_rate_target;
-    if target >= NO_FRAME_RATE_LIMIT {
-        return base;
+    if target >= NO_FRAME_RATE_LIMIT || (!has_rendered_first_frame && target < 15) {
+        return original;
     }
-    if !has_rendered_first_frame && target < 15 {
-        return base;
-    }
-    base.min(target.max(1))
+    target.max(0)
 }
 
 /// Tracks user activity to determine when the window enters the `Abandoned` (Idle) state.
@@ -432,27 +458,73 @@ mod tests {
         assert_eq!(resolve_power_state(inp), PowerState::Invisible);
     }
 
+    fn limit_input(original: i32, state: PowerState) -> LimitInput {
+        LimitInput {
+            original,
+            state,
+            has_rendered_first_frame: true,
+            in_world: true,
+            reload_overlay_visible: false,
+            active: true,
+        }
+    }
+
     #[test]
-    fn limit_for_lowers_only_and_renders_first_frame_immediately() {
+    fn limit_for_replaces_the_game_limit_and_renders_first_frame_immediately() {
         let cfg = DynamicFpsConfig::default();
 
         // Focused keeps original
-        assert_eq!(limit_for(120, PowerState::Focused, &cfg, true), 120);
+        assert_eq!(limit_for(&cfg, limit_input(120, PowerState::Focused)), 120);
 
-        // Unfocused default is 1 FPS, but first frame before flag stays unthrottled
-        assert_eq!(limit_for(120, PowerState::Unfocused, &cfg, false), 120);
-        assert_eq!(limit_for(120, PowerState::Unfocused, &cfg, true), 1);
+        // Unfocused default is 1 FPS, but the first frame before the flag stays unthrottled
+        let mut first = limit_input(120, PowerState::Unfocused);
+        first.has_rendered_first_frame = false;
+        assert_eq!(limit_for(&cfg, first), 120);
+        assert_eq!(limit_for(&cfg, limit_input(120, PowerState::Unfocused)), 1);
 
-        // Invisible default is 0 -> clamped to 1 FPS (minimum accepted by framerate_limit)
-        assert_eq!(limit_for(10, PowerState::Invisible, &cfg, true), 1);
+        // Invisible default is 0 -> skip the frame
+        assert_eq!(limit_for(&cfg, limit_input(10, PowerState::Invisible)), 0);
 
-        // Never raises a lower limit
+        // A target above the game's own limit raises it
         let mut cfg_high = DynamicFpsConfig::default();
         cfg_high.unfocused.frame_rate_target = 60;
-        assert_eq!(limit_for(30, PowerState::Unfocused, &cfg_high, true), 30);
+        assert_eq!(
+            limit_for(&cfg_high, limit_input(10, PowerState::Unfocused)),
+            60
+        );
 
         // Unlimited target (260) leaves original untouched
-        assert_eq!(limit_for(144, PowerState::Unplugged, &cfg, true), 144);
+        assert_eq!(
+            limit_for(&cfg, limit_input(144, PowerState::Unplugged)),
+            144
+        );
+    }
+
+    #[test]
+    fn the_reload_overlay_is_never_throttled_or_skipped() {
+        let cfg = DynamicFpsConfig::default();
+        let mut input = limit_input(60, PowerState::Invisible);
+        input.reload_overlay_visible = true;
+        assert_eq!(limit_for(&cfg, input), 60);
+    }
+
+    #[test]
+    fn uncap_menu_lifts_the_limit_only_outside_a_world_while_active() {
+        let mut cfg = DynamicFpsConfig {
+            uncap_menu_frame_rate: true,
+            ..Default::default()
+        };
+        let mut menu = limit_input(60, PowerState::Focused);
+        menu.in_world = false;
+        assert_eq!(limit_for(&cfg, menu), NO_FRAME_RATE_LIMIT);
+        menu.in_world = true;
+        assert_eq!(limit_for(&cfg, menu), 60);
+        menu.in_world = false;
+        menu.active = false;
+        assert_eq!(limit_for(&cfg, menu), 60);
+        cfg.uncap_menu_frame_rate = false;
+        menu.active = true;
+        assert_eq!(limit_for(&cfg, menu), 60);
     }
 
     #[test]

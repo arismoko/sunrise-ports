@@ -78,15 +78,6 @@ impl PlayerInfoMode {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Hold => Self::Disabled,
-            Self::Disabled => Self::Always,
-            Self::Always => Self::Compact,
-            Self::Compact => Self::Hold,
-        }
-    }
-
     pub fn to_index(self) -> usize {
         match self {
             Self::Hold => 0,
@@ -131,15 +122,6 @@ impl TeamColorMode {
             Self::Disabled => "disabled",
             Self::PingOnly => "ping_only",
             Self::LabelsOnly => "labels_only",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Full => Self::Disabled,
-            Self::Disabled => Self::PingOnly,
-            Self::PingOnly => Self::LabelsOnly,
-            Self::LabelsOnly => Self::Full,
         }
     }
 
