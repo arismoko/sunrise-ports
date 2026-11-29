@@ -2056,7 +2056,7 @@ impl Hooks for Mod {
     fn living_model_posed(
         &self,
         _context: &dyn LoopContext,
-        event: &mut LivingModelPosedEvent<'_, '_>,
+        event: &mut LivingModelPosedEvent<'_>,
     ) {
         if !lock(shown()).contains_key(&event.entity.id) {
             return;
