@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Block Runner by Fuzs for Sunrise: living entities move faster or slower on the blocks the
 //! data map `blockrunner:block_speeds` gives a speed, through a transient `movement_speed`
 //! modifier `blockrunner:block_speed` (ADD_VALUE, `speed × base − base`).
@@ -8,28 +9,26 @@
 //! drops it while gliding or flying. A block with a speed moves at its vanilla speed factor
 //! (`getBlockSpeedFactor` answers 1.0), so the map alone decides the speed on it.
 //!
-//! The server reads the map and sends it to its players, who need it for the item tooltip, the
-//! speed factor their own movement predicts, and the field of view.
+//! The map is registered synchronized (`DataMapSync::Optional`), so the server sends it to its
+//! players on join and after every `/reload`; they need it for the item tooltip, the speed factor
+//! their own movement predicts, and the field of view.
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 
 use mod_api::text::TextStyle;
 use mod_api::{
     AttributeModifier, AttributeOperation, BlockKey, BlockPart, BlockSpeedFactorEvent, ClientHost,
-    ComputeFovModifierEvent, DataMapType, DataMapTypesEvent, DataMapsUpdatedEvent,
-    EntityTickPreEvent, Flow, Hooks, Host, HostSide, IPayloadContext, IPayloadHandler, Identifier,
-    ItemTooltipEvent, LoopContext, ModifierLifetime, PayloadBytes, PayloadHandleError, PayloadId,
-    PlayerLoggedInEvent, Registrar, RegistrationContext, ReloadContext, ServerHost, SettingKey,
-    SettingSpec, Tag, Text,
+    ComputeFovModifierEvent, DataMap, DataMapSync, DataMapsUpdatedEvent, EntityTickPreEvent, Flow,
+    Hooks, Host, HostSide, Identifier, ItemTooltipEvent, LoopContext, ModifierLifetime, Registrar,
+    RegistrationContext, ReloadContext, ServerHost, SettingKey, SettingSpec, Tag, Text,
 };
 
 const MOD_ID: &str = "blockrunner";
 const MAP: &str = "blockrunner:block_speeds";
 const MODIFIER: &str = "blockrunner:block_speed";
 const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
-const CHANNEL: &str = "blockrunner:block_speeds";
 const TOOLTIP: &str = "block.blockrunner.speedMultiplier";
 /// The settings' keys, and the original's config names their labels keep.
 const SHOW_TOOLTIP: &str = "block_speed_item_tooltip";
@@ -77,10 +76,8 @@ const MAX_SPEED: f64 = 8.0;
 /// The vanilla blocks whose speed factor is not 1.0 (`Blocks.SOUL_SAND`, `Blocks.HONEY_BLOCK`).
 const SLOW_FACTOR_BLOCKS: [&str; 2] = ["minecraft:soul_sand", "minecraft:honey_block"];
 
-/// Block id to speed, as the server's data map gave it (on a client, as its server sent it).
+/// Block id to speed, as the server's data map gave it (on a client, as its server synced it).
 static SPEEDS: RwLock<Option<HashMap<String, f64>>> = RwLock::new(None);
-/// The server's map was reloaded and has not been read and sent yet.
-static RELOADED: AtomicBool = AtomicBool::new(true);
 
 fn speed_of(block: &str) -> Option<f64> {
     SPEEDS
@@ -107,39 +104,6 @@ fn decode(value: &Tag) -> Option<f64> {
     (0.0..=MAX_SPEED).contains(&speed).then_some(speed)
 }
 
-/// The table as the payload carries it: per block, its id's length (u16), the id, the speed (f64).
-fn encode(speeds: &HashMap<String, f64>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for (block, speed) in speeds {
-        let Ok(len) = u16::try_from(block.len()) else {
-            continue;
-        };
-        bytes.extend(len.to_be_bytes());
-        bytes.extend(block.as_bytes());
-        bytes.extend(speed.to_be_bytes());
-    }
-    bytes
-}
-
-fn decode_table(bytes: &[u8]) -> HashMap<String, f64> {
-    let mut speeds = HashMap::new();
-    let mut rest = bytes;
-    while let Some((len, tail)) = rest.split_first_chunk::<2>() {
-        let len = usize::from(u16::from_be_bytes(*len));
-        let Some((name, tail)) = tail.split_at_checked(len) else {
-            break;
-        };
-        let Some((speed, tail)) = tail.split_first_chunk::<8>() else {
-            break;
-        };
-        if let Ok(name) = std::str::from_utf8(name) {
-            speeds.insert(name.to_owned(), f64::from_be_bytes(*speed));
-        }
-        rest = tail;
-    }
-    speeds
-}
-
 /// Java's `String.valueOf(double)` for the tooltip's `%s`: a whole number keeps its `.0`.
 fn java_double(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e7 {
@@ -149,47 +113,23 @@ fn java_double(value: f64) -> String {
     }
 }
 
-/// Reads the server's map into the table, if it was reloaded, and returns the table's bytes to
-/// send then.
-fn refresh(host: &dyn Host) -> Option<Vec<u8>> {
-    if !RELOADED.swap(false, Ordering::AcqRel) {
-        return None;
+/// `BlockSpeed`'s data map, synced to clients that have the mod.
+struct BlockSpeeds;
+
+impl DataMap for BlockSpeeds {
+    type Entry = BlockKey;
+    type Value = f64;
+
+    fn id(&self) -> &str {
+        MAP
     }
-    let speeds: HashMap<String, f64> = mod_api::data_map_entries(host, "minecraft:block", MAP)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|(block, value)| Some((block.clone(), decode(value)?)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let bytes = encode(&speeds);
-    *SPEEDS.write().unwrap_or_else(PoisonError::into_inner) = Some(speeds);
-    Some(bytes)
-}
 
-fn channel() -> PayloadId {
-    PayloadId(CHANNEL.into())
-}
-
-fn broadcast(host: &mut dyn ServerHost, bytes: &[u8]) {
-    let players = host.players().server_players();
-    for player in players {
-        let _ = player.send_payload(host, &channel(), PayloadBytes(bytes.to_vec()));
+    fn decode(&self, value: &Tag) -> Option<f64> {
+        decode(value)
     }
-}
 
-/// The server's table, sent at each login and after each reload.
-struct SpeedsHandler;
-
-impl IPayloadHandler for SpeedsHandler {
-    fn handle(
-        &self,
-        payload: PayloadBytes,
-        _context: &mut dyn IPayloadContext,
-    ) -> Result<(), PayloadHandleError> {
-        *SPEEDS.write().unwrap_or_else(PoisonError::into_inner) = Some(decode_table(&payload.0));
-        Ok(())
+    fn sync(&self) -> DataMapSync {
+        DataMapSync::Optional
     }
 }
 
@@ -224,13 +164,12 @@ fn seen() -> MutexGuard<'static, HashMap<u32, Seen>> {
     SEEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn modifier_id() -> Identifier {
-    Identifier::parse(MODIFIER).expect("a valid id")
-}
-
 /// `blockrunner$onChangedBlock`: drop the modifier unless the entity stands on air, then add the
 /// block's while not flying.
 fn changed_block(host: &mut dyn ServerHost, id: u32, player: bool) {
+    let Ok(modifier_id) = Identifier::parse(MODIFIER) else {
+        return;
+    };
     let Some(entity) = host.entity(id) else {
         return;
     };
@@ -251,7 +190,7 @@ fn changed_block(host: &mut dyn ServerHost, id: u32, player: bool) {
         .and_then(|block| block.id(host).map(str::to_owned));
     let air = block.as_deref().is_none_or(is_air);
     if !air || gliding || flying {
-        let _ = living.remove_attribute_modifier(host, MOVEMENT_SPEED, &modifier_id());
+        let _ = living.remove_attribute_modifier(host, MOVEMENT_SPEED, &modifier_id);
     }
     if flying || air {
         return;
@@ -266,7 +205,7 @@ fn changed_block(host: &mut dyn ServerHost, id: u32, player: bool) {
         return;
     }
     let modifier = AttributeModifier::new(
-        modifier_id(),
+        modifier_id,
         speed * base - base,
         AttributeOperation::AddValue,
     );
@@ -349,9 +288,7 @@ impl Hooks for Mod {
             let key: BlockKey = r.block_key(block);
             r.block_part(key, NeutralFactor(block));
         }
-        let mut payloads = r.payload_handlers();
-        let mut channel_registrar = payloads.registrar("1").optional();
-        channel_registrar.play_to_client(channel(), Some(Arc::new(SpeedsHandler)));
+        r.register_data_map(BlockSpeeds);
     }
 
     fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut mod_api::DataPackFilesEvent<'_>) {
@@ -362,33 +299,22 @@ impl Hooks for Mod {
         }
     }
 
-    fn data_map_types(&self, _: &mut dyn ServerHost, event: &mut DataMapTypesEvent<'_>) {
-        event.types.push(DataMapType {
-            id: MAP.to_owned(),
-            registry: "minecraft:block".to_owned(),
-        });
-    }
-
-    fn data_maps_updated(&self, _: &dyn ReloadContext, event: &mut DataMapsUpdatedEvent<'_>) {
-        if event.registry == "minecraft:block" {
-            RELOADED.store(true, Ordering::Release);
-        }
-    }
-
-    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
-        if let Some(bytes) = refresh(&*host) {
-            broadcast(host, &bytes);
+    /// The server's merge after each load and `/reload`, and a client's installed sync: read the
+    /// block speeds into the table.
+    fn data_maps_updated(&self, context: &dyn ReloadContext, event: &mut DataMapsUpdatedEvent<'_>) {
+        if event.registry != "minecraft:block" {
             return;
         }
-        let bytes = SPEEDS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(encode)
+        let speeds: HashMap<String, f64> = context
+            .data_map_entries(event.registry, MAP)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(block, value)| Some((block.clone(), decode(value)?)))
+                    .collect()
+            })
             .unwrap_or_default();
-        if let Some(player) = host.player(event.player) {
-            let _ = player.send_payload(host, &channel(), PayloadBytes(bytes));
-        }
+        *SPEEDS.write().unwrap_or_else(PoisonError::into_inner) = Some(speeds);
     }
 
     /// Before each tick, as `baseTick` checks the position the last tick's move left, so the
@@ -403,9 +329,6 @@ impl Hooks for Mod {
         };
         if host.living(entity).is_none() {
             return Flow::Continue;
-        }
-        if let Some(bytes) = refresh(&*host) {
-            broadcast(host, &bytes);
         }
         let tick = TICKS.fetch_add(1, Ordering::Relaxed);
         if tick.is_multiple_of(FORGET_AFTER) {
@@ -499,15 +422,14 @@ mod tests {
     }
 
     #[test]
-    fn the_table_survives_its_payload() {
-        let speeds = HashMap::from([
-            ("minecraft:dirt_path".to_owned(), 1.35),
-            ("minecraft:stone_bricks".to_owned(), 1.15),
-        ]);
-        assert_eq!(decode_table(&encode(&speeds)), speeds);
-        // A cut payload keeps the whole entries before the cut.
-        let bytes = encode(&HashMap::from([("a:b".to_owned(), 0.5)]));
-        assert!(decode_table(&bytes[..bytes.len() - 1]).is_empty());
+    fn the_map_is_synced_to_clients_that_have_the_mod() {
+        assert_eq!(BlockSpeeds.id(), MAP);
+        assert_eq!(BlockSpeeds.sync(), DataMapSync::Optional);
+        assert_eq!(
+            BlockSpeeds.decode(&Tag::Double(1.35f64.to_bits())),
+            Some(1.35)
+        );
+        assert_eq!(BlockSpeeds.decode(&Tag::Double(9.0f64.to_bits())), None);
     }
 
     #[test]

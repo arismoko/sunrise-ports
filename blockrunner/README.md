@@ -36,7 +36,7 @@ A data pack adds a block to a tag (`data/blockrunner/tags/block/slow_blocks.json
 { "values": { "minecraft:gravel": { "speed": 0.8 } } }
 ```
 
-`/reload` applies a change, and the server sends the new speeds to its players.
+`/reload` applies a change. The data map is synchronized: the server sends the speeds to its players when they join and after every `/reload`.
 
 ## Settings
 
@@ -49,7 +49,6 @@ In the mod's settings screen:
 
 - On the client, the speed reaches the player after the server's next movement-speed update, where the original also sets it on the player's own side at once. Sunrise lets a mod change the player's attributes only on the server ([sunrise-org/sunrise#5343](https://github.com/sunrise-org/sunrise/issues/5343)).
 - With Steady Field of View on, the port takes the field-of-view effect scale from the value the game passes to mods, as the game gives mods no separate scale ([sunrise-org/sunrise#5344](https://github.com/sunrise-org/sunrise/issues/5344)). The result is the original's, except on the rare tick where the field of view before scaling is exactly 1.0, when the block speed's widening stays.
-- The server sends its speed table to players through the mod's own channel, since Sunrise doesn't yet send data maps to clients ([sunrise-org/sunrise#1097](https://github.com/sunrise-org/sunrise/issues/1097)).
 - A block with a speed ignores the speed factor of soul sand and honey blocks only. A block from another mod with its own speed factor keeps slowing or speeding the entity on top of its block speed, since a mod can't change the speed factor of every block ([sunrise-org/sunrise#5345](https://github.com/sunrise-org/sunrise/issues/5345)).
 
 ## Building
