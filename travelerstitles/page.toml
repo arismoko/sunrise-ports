@@ -8,7 +8,7 @@ Traveler's Titles shows a large title with the name of the biome or dimension yo
 - **Appearance**: fade-in, display and fade-out times in ticks, colour, scale, text shadow, X and Y offsets, and centring on the screen. Titles are hidden while the F3 debug overlay is open.
 - **Sounds**: separate entry sounds for biomes and dimensions with their own volume and pitch. The dimension sound replaces the biome sound when both start together.
 - **Blacklists**: biomes and dimensions that never show a title (`minecraft:the_end`, `minecraft:river` and `minecraft:frozen_river` by default).
-- **Commands**: `/biometitle <biome>` and `/dimensiontitle <dimension>` show a title as a preview, and `/tt_reload` clears the running titles and recent lists.
+- **Commands** (permission level 2): `/biometitle <biome>` and `/dimensiontitle <dimension>` show a title as a preview, and `/tt_reload` clears the running titles and recent lists.
 - **Translations**: the original's English, Japanese, Russian, Ukrainian and Chinese files, with about 470 dimension and modded-biome names and colours.
 - **Text background**: a backdrop behind each title follows the vanilla Text Background option and fades with the title; it is not drawn when the option is limited to chat.
 - **Mod event**: other mods can listen to `travelerstitles:title_display`, posted before a biome or dimension title starts, to change its text or colour or cancel it.
@@ -20,7 +20,7 @@ Differences from the original:
 
 - Waystone titles (the title for the nearest named waystone, its sound, cache, range, cooldown and "override biome title" options) are not available: they need the list of waystones another mod sends to the client, and the Waystones side would have to publish them as a typed mod event.
 - The biome and dimension blacklists are edited in `config/travelerstitles.toml` because Options → Mods has no text or list setting. A mod's own config screen (`register_config_screen`) would replace the whole settings page rather than add to it, so it is not used for the lists alone. Everything else is on the Options → Mods page, grouped under Biome titles, Dimension titles and Sounds headings, and the option labels there are English only.
-- `/biometitle`, `/dimensiontitle` and `/tt_reload` are client commands with plain `namespace:path` arguments: they need no operator permission, give no suggestions and take no biome tags (gap: sunrise-org/sunrise#5654). `/tt_reload` does not re-read settings, which always apply at once, and the blacklist file reloads on save.
+- `/biometitle`, `/dimensiontitle` and `/tt_reload` are client commands for players with permission level 2, as in the original, and their arguments are `resource_or_tag` arguments with vanilla's suggestions for ids and `#tags`. A `#tag` is accepted but names no single biome or dimension to preview, so it is answered as not a valid biome or dimension. `/tt_reload` does not re-read settings, which always apply at once, and the blacklist file reloads on save.
 
 A port of Traveler's Titles by YUNG, under the LGPL-3.0-only licence.
 """

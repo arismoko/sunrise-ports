@@ -124,6 +124,7 @@ pub enum HeartStyle {
     Normal,
     Poisoned,
     Withered,
+    Frozen,
     Absorbing,
     /// This mod's colour for the second and later rows.
     Layer,
@@ -153,16 +154,28 @@ pub fn heart_sprite_id(s: HeartSprite) -> String {
         HeartStyle::Normal => format!("hud/heart/{hardcore}{half}{blink}"),
         HeartStyle::Poisoned => format!("hud/heart/poisoned_{hardcore}{half}{blink}"),
         HeartStyle::Withered => format!("hud/heart/withered_{hardcore}{half}{blink}"),
+        HeartStyle::Frozen => format!("hud/heart/frozen_{hardcore}{half}{blink}"),
         HeartStyle::Absorbing => format!("hud/heart/absorbing_{hardcore}{half}{blink}"),
     }
 }
 
-/// The heart kind the player's effects give: poisoned over withered over normal.
-pub fn base_heart_style(poisoned: bool, withered: bool) -> HeartStyle {
+/// Frozen ticks at which an entity is fully frozen (`Entity.BASE_TICKS_REQUIRED_TO_FREEZE`).
+pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
+
+/// `Entity.isFullyFrozen` from the frozen ticks a client reads; `None` (unreadable) is not frozen.
+pub fn fully_frozen(ticks_frozen: Option<i32>) -> bool {
+    ticks_frozen.is_some_and(|ticks| ticks >= TICKS_REQUIRED_TO_FREEZE)
+}
+
+/// The heart kind the player's state gives, as `Gui.HeartType.forPlayer`: poisoned over
+/// withered over frozen over normal.
+pub fn base_heart_style(poisoned: bool, withered: bool, frozen: bool) -> HeartStyle {
     if poisoned {
         HeartStyle::Poisoned
     } else if withered {
         HeartStyle::Withered
+    } else if frozen {
+        HeartStyle::Frozen
     } else {
         HeartStyle::Normal
     }
@@ -723,6 +736,34 @@ mod tests {
             id(HeartStyle::Layer, false, false),
             "overflowingbars:hud/heart/layer_full"
         );
+    }
+
+    #[test]
+    fn frozen_needs_140_ticks_and_ranks_below_effects() {
+        assert!(!fully_frozen(None));
+        assert!(!fully_frozen(Some(139)));
+        assert!(fully_frozen(Some(140)));
+        assert!(fully_frozen(Some(300)));
+        assert_eq!(base_heart_style(false, false, true), HeartStyle::Frozen);
+        assert_eq!(base_heart_style(false, true, true), HeartStyle::Withered);
+        assert_eq!(base_heart_style(true, true, true), HeartStyle::Poisoned);
+        assert_eq!(base_heart_style(false, false, false), HeartStyle::Normal);
+        // An effect-like kind wins over layers and inverse, as for poison.
+        assert_eq!(
+            heart_style(HeartStyle::Frozen, true, true, true),
+            HeartStyle::Frozen
+        );
+        let id = |half, blinking, hardcore| {
+            heart_sprite_id(HeartSprite {
+                style: HeartStyle::Frozen,
+                half,
+                blinking,
+                hardcore,
+            })
+        };
+        assert_eq!(id(false, false, false), "hud/heart/frozen_full");
+        assert_eq!(id(true, true, false), "hud/heart/frozen_half_blinking");
+        assert_eq!(id(false, false, true), "hud/heart/frozen_hardcore_full");
     }
 
     #[test]

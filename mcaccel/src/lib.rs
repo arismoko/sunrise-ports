@@ -12,7 +12,9 @@
 //!
 //! A worn carved face blurs the view through its item's `equippable` camera overlay
 //! (`AddNewPumpkinOverlays`), and endermen don't see a player wearing one through the item tag
-//! `minecraft:gaze_disguise_equipment` (`EndermanIgnorePumpkins`): both are data.
+//! `minecraft:gaze_disguise_equipment` (`EndermanIgnorePumpkins`): both are data. So is the golem
+//! head: every block is in the `sunrise:golem_heads` tag, so each builds snow, iron and copper
+//! golems as a carved pumpkin does.
 
 use std::sync::OnceLock;
 
@@ -379,6 +381,16 @@ mod tests {
         assert_eq!(names[0], "carved_pumpkin_x");
         assert_eq!(names[17], "jack_o_lantern_shout");
         assert_eq!(names[27], "soul_jack_o_lantern_normal");
+    }
+
+    #[test]
+    fn every_block_is_a_golem_head() {
+        let tag = include_str!("../data/sunrise/tags/block/golem_heads.json");
+        let names = block_names();
+        assert_eq!(tag.matches("\"mcaccel:").count(), names.len());
+        for name in &names {
+            assert!(tag.contains(&format!("\"{MOD}:{name}\"")), "{name}");
+        }
     }
 
     #[test]

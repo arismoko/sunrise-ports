@@ -159,7 +159,9 @@ pub fn silence_reason(
     {
         return Some("Silencing wandering trader and llama ambient sounds.".to_owned());
     }
-    if settings.silence_dragon && path == "entity.ender_dragon.death" {
+    if settings.silence_dragon
+        && matches!(path, "entity.ender_dragon.death" | "block.end_portal.spawn")
+    {
         return Some("Silencing the ender dragon death.".to_owned());
     }
     if settings.silence_lightning && path == "entity.lightning_bolt.thunder" {
@@ -190,6 +192,53 @@ pub fn silence_reason(
         }
     }
     None
+}
+
+/// The sound path a vanilla sound level event (`LevelEvent` 1000-1054) plays, so the server can
+/// judge it like any other sound. Events that play a record (1010, 1011) or only on the client
+/// (1032) have no fixed path, and are left alone.
+pub fn level_event_sound(id: i32) -> Option<&'static str> {
+    Some(match id {
+        1000 => "block.dispenser.dispense",
+        1001 => "block.dispenser.fail",
+        1002 => "block.dispenser.launch",
+        1004 => "entity.firework_rocket.shoot",
+        1009 => "block.fire.extinguish",
+        1015 => "entity.ghast.warn",
+        1016 => "entity.ghast.shoot",
+        1017 => "entity.ender_dragon.shoot",
+        1018 => "entity.blaze.shoot",
+        1019 => "entity.zombie.attack_wooden_door",
+        1020 => "entity.zombie.attack_iron_door",
+        1021 => "entity.zombie.break_wooden_door",
+        1022 => "entity.wither.break_block",
+        1023 => "entity.wither.spawn",
+        1024 => "entity.wither.shoot",
+        1025 => "entity.bat.takeoff",
+        1026 => "entity.zombie.infect",
+        1027 => "entity.zombie_villager.converted",
+        1028 => "entity.ender_dragon.death",
+        1029 => "block.anvil.destroy",
+        1030 => "block.anvil.use",
+        1031 => "block.anvil.land",
+        1033 => "block.chorus_flower.grow",
+        1034 => "block.chorus_flower.death",
+        1035 => "block.brewing_stand.brew",
+        1036 => "block.iron_trapdoor.close",
+        1037 => "block.iron_trapdoor.open",
+        1038 => "block.end_portal.spawn",
+        1039 => "entity.phantom.bite",
+        1040 => "entity.zombie.converted_to_drowned",
+        1041 => "entity.husk.converted_to_zombie",
+        1042 => "block.grindstone.use",
+        1043 => "item.book.page_turn",
+        1044 => "block.smithing_table.use",
+        1045 => "block.pointed_dripstone.land",
+        1046 => "block.pointed_dripstone.drip_lava_into_cauldron",
+        1047 => "block.pointed_dripstone.drip_water_into_cauldron",
+        1048 => "entity.skeleton.converted_to_stray",
+        _ => return None,
+    })
 }
 
 /// A catalog prefix: plain prefixes match the start of the path; a trailing `$` matches the exact path.
@@ -447,6 +496,52 @@ mod tests {
         let all = SilenceProfile::from_enchantment_ids(["bwncr:silence_all"]);
         assert!(
             silence_reason("minecraft:music.menu", Some(SoundSource::Music), &off, &all).is_some()
+        );
+    }
+
+    #[test]
+    fn level_events_resolve_to_the_sounds_the_toggles_silence() {
+        let settings = SilenceSettings::default();
+        let silenced = |id: i32| {
+            level_event_sound(id).is_some_and(|path| {
+                silence_reason(path, None, &settings, &SilenceProfile::NONE).is_some()
+            })
+        };
+        // Wither spawn, dragon death and End portal spawn are silenced by default.
+        assert_eq!(level_event_sound(1023), Some("entity.wither.spawn"));
+        assert!(silenced(1023));
+        assert!(silenced(1028));
+        assert!(silenced(1038));
+        // Other sound events pass, and non-sound or unknown events have no path.
+        assert!(!silenced(1000));
+        assert_eq!(level_event_sound(2001), None);
+        assert_eq!(level_event_sound(1010), None);
+    }
+
+    #[test]
+    fn custom_list_silences_a_level_event_sound() {
+        let settings = SilenceSettings {
+            silence_us: vec!["block.anvil.land".to_owned()],
+            ..SilenceSettings::default()
+        };
+        let path = level_event_sound(1031).unwrap_or_default();
+        assert!(silence_reason(path, None, &settings, &SilenceProfile::NONE).is_some());
+    }
+
+    #[test]
+    fn dragon_toggle_off_lets_the_end_portal_sound_through() {
+        let settings = SilenceSettings {
+            silence_dragon: false,
+            ..SilenceSettings::default()
+        };
+        assert!(
+            silence_reason(
+                "minecraft:block.end_portal.spawn",
+                None,
+                &settings,
+                &SilenceProfile::NONE
+            )
+            .is_none()
         );
     }
 

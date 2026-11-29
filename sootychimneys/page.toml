@@ -12,6 +12,7 @@ The chimneys are at the end of the Functional Blocks tab. Install it on the serv
 Differences from the original:
 
 - The optional JEI and Create integrations aren't part of this port.
+- The wind's time of day comes from the synchronized clock through the sun's classic curve, because a client cannot read the sun-angle attribute (gap: sunrise-org/sunrise#5385).
 
 A port of Sooty Chimneys by mortuusars, under the MIT licence.
 """

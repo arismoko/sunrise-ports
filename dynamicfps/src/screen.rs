@@ -1,15 +1,16 @@
 //! Dynamic FPS's own config screen, opened by the Mods screen's Config button.
 //!
-//! Built from Sunrise's standard screen widgets: a `ScrollPanel` per page lists the row
-//! labels, and each row's control sits to its right: a `Checkbox` for a toggle, a `CycleButton`
-//! for a choice, a `Slider` for a range. `<` / `>` buttons turn the page by showing one page's
-//! widgets and hiding the others. Every edit goes through `ClientHost::set_setting`, which
-//! reaches `setting_changed`, updates the live config and saves `config/dynamicfps.toml`.
+//! Built from Sunrise's standard screen widgets: one `StringWidget` label per row beside its
+//! control (`Checkbox` for a toggle, `CycleButton` for a choice, `Slider` for a range). `<` / `>`
+//! buttons turn the page by showing one page's widgets and hiding the others (a scrolling list
+//! waits for `ContainerObjectSelectionList` in `sunrise-org/sunrise#7273`). Every edit goes
+//! through `ClientHost::set_setting`, which reaches `setting_changed`, updates the live config
+//! and saves `config/dynamicfps.toml`.
 
 use crate::config::{MOD_ID, RowDef, RowKind, TABS, setting_key};
 use mod_api::client::widgets::{
-    Button, Checkbox, CycleButton, LINE_HEIGHT, ScreenWidget, ScreenWidgetId, ScrollPanel, Slider,
-    StringWidget, WidgetTooltip,
+    Button, Checkbox, CycleButton, LINE_HEIGHT, ScreenWidget, ScreenWidgetId, Slider, StringWidget,
+    WidgetTooltip,
 };
 use mod_api::{ClientHost, ScreenInitPostEvent, SettingKey, SettingValue, Text};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,8 +23,6 @@ const CONTROL_H: f32 = 20.0;
 const CHECKBOX_W: f32 = 20.0;
 const PAGE_BUTTON_W: f32 = 20.0;
 const PADDING: f32 = 4.0;
-/// Width of a `ScrollPanel`'s scrollbar column.
-const SCROLLBAR_W: f32 = 6.0;
 const COLOR_TEXT: u32 = 0xFFFF_FFFF;
 
 /// The page open now; kept across the screen's rebuilds on resize.
@@ -195,25 +194,20 @@ pub fn mount(host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
             )),
         );
 
-        let label_max = label_w - SCROLLBAR_W - 2.0 * PADDING;
-        let labels: Vec<String> = rows
-            .iter()
-            .map(|(def, _)| fit_text(host, &translated(host, def.label), label_max))
-            .collect();
-        ids.push(
-            event.widgets.add_widget(Box::new(
-                ScrollPanel::new([x, rows_y, label_w, rows_h], rows_h)
-                    .content(move |draw, area| {
-                        for (index, label) in labels.iter().enumerate() {
-                            let row_y = area[1] + index as f32 * ROW_H + text_y + 1.0;
-                            draw.text(label, [area[0] + PADDING, row_y], COLOR_TEXT, true);
-                        }
-                    })
-                    .visible(visible),
-            )),
-        );
-
+        let label_max = label_w - 2.0 * PADDING;
         for (index, (def, key)) in rows.into_iter().enumerate() {
+            let label = fit_text(host, &translated(host, def.label), label_max);
+            let row_y = rows_y + index as f32 * ROW_H + text_y + 1.0;
+            ids.push(
+                event.widgets.add_widget(Box::new(
+                    StringWidget::new(
+                        [x + PADDING, row_y, label_max, LINE_HEIGHT],
+                        Text::literal(label),
+                    )
+                    .color(COLOR_TEXT)
+                    .visible(visible),
+                )),
+            );
             let rect = [
                 x + width - CONTROL_W,
                 rows_y + index as f32 * ROW_H + 1.0,

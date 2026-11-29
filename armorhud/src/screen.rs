@@ -1,10 +1,21 @@
 //! The sectioned settings screen the Mods screen's Config button opens (the original's Style,
-//! Position and Warning tabs). One mounted widget draws the tabs, the rows and the Done button
-//! and writes every change through the same settings Options > Mods uses.
+//! Position and Warning tabs), built from standard screen widgets: a `Button` per tab and for
+//! Done, a `Checkbox` per toggle, a `CycleButton` per choice, a `Slider` per range and a
+//! `StringWidget` label beside the choices and sliders. Every change is written through the
+//! same settings Options > Mods uses.
+//!
+//! Each tab is a page that fits the window with no scrolling, so a tab press clears the mounted
+//! widgets and mounts the next page. The tallest tab (Style, nine rows) sets the panel height.
+//! A scrolling list of interactive rows waits for `ScrollPanel`/`SelectionList` row widgets
+//! (sunrise#7273).
 
 use crate::config::{self, Kind, MOD_ID, Row, Tab};
-use mod_api::client::widgets::ScreenWidget;
-use mod_api::{ClientHost, DrawContext, SettingValue, Text};
+use mod_api::client::widgets::{
+    Button, Checkbox, CycleButton, ScreenWidgets, Slider, SolidColorWidget, StringWidget,
+    WidgetTooltip,
+};
+use mod_api::{ClientHost, SettingValue, Text};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const PANEL_W: f32 = 320.0;
 const TAB_H: f32 = 20.0;
@@ -12,21 +23,14 @@ const TAB_GAP: f32 = 6.0;
 const ROW_STRIDE: f32 = 20.0;
 const ROW_H: f32 = 18.0;
 const CONTROL_W: f32 = 140.0;
+const LABEL_GAP: f32 = 4.0;
 const MARGIN: f32 = 10.0;
 const FOOTER_H: f32 = 28.0;
 const DONE_W: f32 = 100.0;
 const DONE_H: f32 = 20.0;
-/// Widest a tooltip line grows, in GUI pixels.
-const TOOLTIP_W: f32 = 200.0;
-const LINE_HEIGHT: f32 = 9.0;
 
-const WHITE: u32 = 0xFFFF_FFFF;
 const PANEL_FILL: u32 = 0xE010_1010;
 const PANEL_EDGE: u32 = 0xFF00_0000;
-const BUTTON_FILL: u32 = 0xFF3A_3A3A;
-const BUTTON_HOVER: u32 = 0xFF55_5555;
-const TAB_SELECTED: u32 = 0xFF6A_6A6A;
-const SLIDER_FILL: u32 = 0xFF3F_7F3F;
 
 /// Where the panel's parts sit for a window `size`, in GUI pixels. `rows` is the most rows any
 /// tab has, so the panel does not change height between tabs.
@@ -46,6 +50,17 @@ impl Layout {
             ],
             height,
         }
+    }
+
+    /// The layout for a window `size`, sized for the tallest tab.
+    fn of_window(size: [f32; 2]) -> Self {
+        let rows = config::rows();
+        let tallest = Tab::ALL
+            .iter()
+            .map(|tab| rows.iter().filter(|row| row.tab == *tab).count())
+            .max()
+            .unwrap_or(0);
+        Self::new(size, tallest)
     }
 
     fn panel(&self) -> [f32; 4] {
@@ -76,6 +91,12 @@ impl Layout {
         [row[0] + row[2] - CONTROL_W, row[1], CONTROL_W, ROW_H]
     }
 
+    /// The label to the left of a row's control.
+    fn label(&self, index: usize) -> [f32; 4] {
+        let row = self.row(index);
+        [row[0], row[1], row[2] - CONTROL_W - LABEL_GAP, ROW_H]
+    }
+
     fn done(&self) -> [f32; 4] {
         [
             self.origin[0] + (PANEL_W - DONE_W) / 2.0,
@@ -86,57 +107,20 @@ impl Layout {
     }
 }
 
-fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
-    point[0] >= rect[0]
-        && point[0] < rect[0] + rect[2]
-        && point[1] >= rect[1]
-        && point[1] < rect[1] + rect[3]
+/// What the open screen remembers between rebuilds: the tab shown and the window size it was
+/// last mounted for.
+struct ScreenState {
+    tab: Tab,
+    size: [f32; 2],
 }
 
-/// The value a slider over `control` stands for with the pointer at `x`, snapped to `step`.
-fn slider_value(control: [f32; 4], x: f32, min: f64, max: f64, step: f64) -> f64 {
-    let t = if control[2] > 0.0 && x.is_finite() {
-        f64::from(((x - control[0]) / control[2]).clamp(0.0, 1.0))
-    } else {
-        0.0
-    };
-    let raw = min + t * (max - min);
-    let snapped = if step > 0.0 {
-        min + ((raw - min) / step).round() * step
-    } else {
-        raw
-    };
-    ((snapped.clamp(min, max)) * 1e6).round() / 1e6
-}
+static STATE: Mutex<ScreenState> = Mutex::new(ScreenState {
+    tab: Tab::Style,
+    size: [0.0, 0.0],
+});
 
-/// Break `text` into lines at most `max` wide by `width`, at spaces.
-fn wrap(text: &str, max: f32, width: &dyn Fn(&str) -> f32) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if width(&format!("{line} {word}")) <= max => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
-        }
-    }
-    lines
-}
-
-/// `text` centred in `rect`, vertically too.
-fn centered(draw: &mut dyn DrawContext, text: &str, rect: [f32; 4]) {
-    let x = rect[0] + ((rect[2] - draw.text_width(text)) / 2.0).floor();
-    draw.text(
-        text,
-        [x, rect[1] + (rect[3] - LINE_HEIGHT) / 2.0],
-        WHITE,
-        true,
-    );
-}
-
-fn tr(host: &dyn ClientHost, key: &str) -> String {
-    host.translate(key).unwrap_or_else(|| key.to_string())
+fn state() -> MutexGuard<'static, ScreenState> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The setting's live value, the registered default while the host does not answer.
@@ -152,253 +136,149 @@ fn current(host: &dyn ClientHost, row: &Row) -> SettingValue {
     }
 }
 
-/// The text on a row's control.
-fn control_text(host: &dyn ClientHost, row: &Row, value: &SettingValue) -> String {
+/// The rows of `tab` with their live values.
+fn snapshot(host: &dyn ClientHost, tab: Tab) -> Vec<(Row, SettingValue)> {
+    config::rows()
+        .into_iter()
+        .filter(|row| row.tab == tab)
+        .map(|row| {
+            let value = current(host, &row);
+            (row, value)
+        })
+        .collect()
+}
+
+/// A slider's value as the label shows it: whole for a whole step, two decimals otherwise.
+fn number_text(value: f64, step: f64) -> String {
+    if step >= 1.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+/// A slider value with the float noise of snapping removed.
+fn clean(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
+/// Mount the settings screen for a window `size` when it opens or rebuilds.
+pub fn mount(host: &dyn ClientHost, widgets: &mut dyn ScreenWidgets, size: [f32; 2]) {
+    let tab = {
+        let mut state = state();
+        state.size = size;
+        state.tab
+    };
+    build(widgets, size, tab, &snapshot(host, tab));
+}
+
+/// Show `tab`: clear the page and mount the next one.
+fn show_tab(host: &mut dyn ClientHost, tab: Tab) {
+    let size = {
+        let mut state = state();
+        state.tab = tab;
+        state.size
+    };
+    let rows = snapshot(host, tab);
+    if let Some(widgets) = host.screen_widgets() {
+        widgets.clear();
+        build(widgets, size, tab, &rows);
+    }
+}
+
+fn build(widgets: &mut dyn ScreenWidgets, size: [f32; 2], tab: Tab, rows: &[(Row, SettingValue)]) {
+    let layout = Layout::of_window(size);
+    let panel = layout.panel();
+    widgets.add_widget(Box::new(SolidColorWidget::new(
+        [
+            panel[0] - 1.0,
+            panel[1] - 1.0,
+            panel[2] + 2.0,
+            panel[3] + 2.0,
+        ],
+        PANEL_EDGE,
+    )));
+    widgets.add_widget(Box::new(SolidColorWidget::new(panel, PANEL_FILL)));
+
+    for (i, shown) in Tab::ALL.iter().enumerate() {
+        let target = *shown;
+        let mut button = Button::new(
+            layout.tab(i, Tab::ALL.len()),
+            Text::translate(target.label(), vec![]),
+            move |_state, host| show_tab(host, target),
+        );
+        if target == tab {
+            button = button.override_render_highlighted_sprite(true);
+        }
+        widgets.add_button(button);
+    }
+
+    for (i, (row, value)) in rows.iter().enumerate() {
+        mount_row(widgets, &layout, i, row, value);
+    }
+
+    widgets.add_button(Button::new(
+        layout.done(),
+        Text::translate("gui.done", vec![]),
+        |_state, host| host.mod_screen_close(MOD_ID),
+    ));
+}
+
+fn mount_row(
+    widgets: &mut dyn ScreenWidgets,
+    layout: &Layout,
+    index: usize,
+    row: &Row,
+    value: &SettingValue,
+) {
+    let name = row.name;
+    let label = Text::translate(row.label, vec![]);
+    let tooltip = row
+        .tooltip
+        .map(|key| WidgetTooltip::new(Text::translate(key, vec![])));
     match (row.kind, value) {
         (Kind::Toggle { .. }, SettingValue::Toggle(on)) => {
-            tr(host, if *on { "options.on" } else { "options.off" })
-        }
-        (Kind::Choice { options, .. }, SettingValue::Choice(index)) => options
-            .get(*index)
-            .map_or_else(String::new, |key| tr(host, key)),
-        (Kind::Range { step, .. }, SettingValue::Range(number)) => {
-            if step >= 1.0 {
-                format!("{number:.0}")
-            } else {
-                format!("{number:.2}")
+            let mut checkbox =
+                Checkbox::new(layout.row(index), label, *on).on_change(move |on, host| {
+                    config::write(host, name, SettingValue::Toggle(on));
+                });
+            if let Some(tooltip) = tooltip {
+                checkbox = checkbox.tooltip(tooltip);
             }
+            widgets.add_widget(Box::new(checkbox));
         }
-        _ => String::new(),
-    }
-}
-
-/// The mounted settings screen.
-pub struct ConfigScreen {
-    size: [f32; 2],
-    tab: Tab,
-    /// The row of the current tab a slider drag is on.
-    dragging: Option<usize>,
-    rows: Vec<Row>,
-}
-
-impl ConfigScreen {
-    pub fn new(size: [f32; 2]) -> Self {
-        Self {
-            size,
-            tab: Tab::Style,
-            dragging: None,
-            rows: config::rows(),
-        }
-    }
-
-    fn layout(&self) -> Layout {
-        let tallest = Tab::ALL
-            .iter()
-            .map(|tab| self.rows.iter().filter(|row| row.tab == *tab).count())
-            .max()
-            .unwrap_or(0);
-        Layout::new(self.size, tallest)
-    }
-
-    fn visible(&self) -> Vec<&Row> {
-        self.rows.iter().filter(|row| row.tab == self.tab).collect()
-    }
-
-    fn set_slider(&self, host: &mut dyn ClientHost, row: &Row, x: f32) {
-        if let Kind::Range { min, max, step, .. } = row.kind {
-            let index = self.visible().iter().position(|r| r.name == row.name);
-            if let Some(index) = index {
-                let value = slider_value(self.layout().control(index), x, min, max, step);
-                config::write(host, row.name, SettingValue::Range(value));
-            }
-        }
-    }
-}
-
-impl ScreenWidget for ConfigScreen {
-    fn bounds(&self) -> [f32; 4] {
-        [0.0, 0.0, self.size[0], self.size[1]]
-    }
-
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        mouse: [f32; 2],
-        _hovered: bool,
-        _focused: bool,
-        _partial_tick: f32,
-    ) {
-        let size = draw.size();
-        if size[0] > 0.0 && size[1] > 0.0 {
-            self.size = size;
-        }
-        let layout = self.layout();
-        let panel = layout.panel();
-        draw.fill(
-            [
-                panel[0] - 1.0,
-                panel[1] - 1.0,
-                panel[2] + 2.0,
-                panel[3] + 2.0,
-            ],
-            PANEL_EDGE,
-        );
-        draw.fill(panel, PANEL_FILL);
-
-        for (i, tab) in Tab::ALL.iter().enumerate() {
-            let rect = layout.tab(i, Tab::ALL.len());
-            let fill = if *tab == self.tab {
-                TAB_SELECTED
-            } else if contains(rect, mouse) {
-                BUTTON_HOVER
-            } else {
-                BUTTON_FILL
-            };
-            draw.fill([rect[0], rect[1], rect[2] - 1.0, rect[3]], fill);
-            centered(draw, &tr(host, tab.label()), rect);
-        }
-
-        let mut tooltip = None;
-        for (i, row) in self.visible().into_iter().enumerate() {
-            let rect = layout.row(i);
-            let control = layout.control(i);
-            let value = current(host, row);
-            let hover = contains(control, mouse);
-            draw.fill(
-                control,
-                if hover || self.dragging == Some(i) {
-                    BUTTON_HOVER
-                } else {
-                    BUTTON_FILL
-                },
-            );
-            if let (Kind::Range { min, max, .. }, SettingValue::Range(number)) = (row.kind, &value)
-                && max > min
-            {
-                let t = ((number - min) / (max - min)).clamp(0.0, 1.0) as f32;
-                draw.fill(
-                    [control[0], control[1], control[2] * t, control[3]],
-                    SLIDER_FILL,
-                );
-            }
-            centered(draw, &control_text(host, row, &value), control);
-            draw.text(
-                &tr(host, row.label),
-                [rect[0], rect[1] + (rect[3] - LINE_HEIGHT) / 2.0],
-                WHITE,
-                true,
-            );
-            if tooltip.is_none() && contains(rect, mouse) {
-                tooltip = row.tooltip;
-            }
-        }
-
-        let done = layout.done();
-        draw.fill(
-            done,
-            if contains(done, mouse) {
-                BUTTON_HOVER
-            } else {
-                BUTTON_FILL
-            },
-        );
-        centered(draw, &tr(host, "gui.done"), done);
-
-        if let Some(key) = tooltip {
-            let width = |text: &str| draw.text_width(text);
-            let lines: Vec<Text> = wrap(&tr(host, key), TOOLTIP_W, &width)
-                .into_iter()
-                .map(Text::literal)
+        (Kind::Choice { options, .. }, SettingValue::Choice(chosen)) => {
+            widgets.add_widget(Box::new(StringWidget::new(layout.label(index), label)));
+            let values = options
+                .iter()
+                .map(|key| Text::translate(*key, vec![]))
                 .collect();
-            if !lines.is_empty() {
-                let _ = draw.gui_tooltip(&lines, mouse);
+            let mut cycle = CycleButton::new(layout.control(index), values);
+            cycle.set_index(*chosen);
+            let mut cycle = cycle.on_change(move |next, host| {
+                config::write(host, name, SettingValue::Choice(next));
+            });
+            if let Some(tooltip) = tooltip {
+                cycle = cycle.tooltip(tooltip);
             }
+            widgets.add_widget(Box::new(cycle));
         }
-    }
-
-    fn mouse_clicked(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-        _double_click: bool,
-    ) -> bool {
-        if button != 0 && button != 1 {
-            return false;
-        }
-        let layout = self.layout();
-        if contains(layout.done(), mouse) {
-            if button == 0 {
-                host.mod_screen_close(MOD_ID);
+        (Kind::Range { min, max, step, .. }, SettingValue::Range(number)) => {
+            widgets.add_widget(Box::new(StringWidget::new(
+                layout.label(index),
+                label.clone(),
+            )));
+            let mut slider = Slider::new(layout.control(index), min, max, step, *number, label)
+                .label_format(move |value| Text::literal(number_text(value, step)))
+                .on_change(move |value, host| {
+                    config::write(host, name, SettingValue::Range(clean(value)));
+                });
+            if let Some(tooltip) = tooltip {
+                slider = slider.tooltip(tooltip);
             }
-            return true;
+            widgets.add_widget(Box::new(slider));
         }
-        for (i, tab) in Tab::ALL.iter().enumerate() {
-            if contains(layout.tab(i, Tab::ALL.len()), mouse) {
-                if button == 0 {
-                    self.tab = *tab;
-                    self.dragging = None;
-                }
-                return true;
-            }
-        }
-        let rows: Vec<Row> = self.visible().into_iter().copied().collect();
-        for (i, row) in rows.iter().enumerate() {
-            if !contains(layout.control(i), mouse) {
-                continue;
-            }
-            match (row.kind, current(host, row)) {
-                (Kind::Toggle { .. }, SettingValue::Toggle(on)) if button == 0 => {
-                    config::write(host, row.name, SettingValue::Toggle(!on));
-                }
-                (Kind::Choice { options, .. }, SettingValue::Choice(index)) => {
-                    let count = options.len().max(1);
-                    let next = if button == 0 {
-                        (index + 1) % count
-                    } else {
-                        (index + count - 1) % count
-                    };
-                    config::write(host, row.name, SettingValue::Choice(next));
-                }
-                (Kind::Range { .. }, _) if button == 0 => {
-                    self.dragging = Some(i);
-                    self.set_slider(host, row, mouse[0]);
-                }
-                _ => {}
-            }
-            return true;
-        }
-        false
-    }
-
-    fn mouse_dragged(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        _button: i32,
-        _delta: [f32; 2],
-        _modifiers: u32,
-    ) -> bool {
-        let Some(index) = self.dragging else {
-            return false;
-        };
-        let row = self.visible().get(index).copied().copied();
-        if let Some(row) = row {
-            self.set_slider(host, &row, mouse[0]);
-        }
-        true
-    }
-
-    fn mouse_released(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        _mouse: [f32; 2],
-        _button: i32,
-        _modifiers: u32,
-    ) -> bool {
-        self.dragging.take().is_some()
+        _ => {}
     }
 }
 
@@ -426,28 +306,43 @@ mod tests {
     }
 
     #[test]
-    fn hit_tests_are_half_open() {
-        let rect = [10.0, 10.0, 5.0, 5.0];
-        assert!(contains(rect, [10.0, 10.0]));
-        assert!(!contains(rect, [15.0, 12.0]));
+    fn labels_end_before_their_controls() {
+        let layout = Layout::new([400.0, 300.0], 9);
+        let (label, control) = (layout.label(2), layout.control(2));
+        assert!(label[0] + label[2] < control[0]);
+        assert_eq!(label[1], control[1]);
     }
 
     #[test]
-    fn sliders_snap_clamp_and_ignore_bad_input() {
-        let control = [100.0, 0.0, 100.0, 18.0];
-        assert_eq!(slider_value(control, 150.0, -10.0, 10.0, 1.0), 0.0);
-        assert_eq!(slider_value(control, 0.0, -10.0, 10.0, 1.0), -10.0);
-        assert_eq!(slider_value(control, 999.0, -10.0, 10.0, 1.0), 10.0);
-        assert_eq!(slider_value(control, 130.0, 0.0, 1.0, 0.01), 0.3);
-        assert_eq!(slider_value(control, f32::NAN, 5.0, 9.0, 1.0), 5.0);
-        assert_eq!(slider_value([0.0, 0.0, 0.0, 0.0], 1.0, 5.0, 9.0, 1.0), 5.0);
+    fn the_tallest_tab_fits_above_the_done_button() {
+        let layout = Layout::of_window([400.0, 300.0]);
+        let rows = config::rows();
+        for tab in Tab::ALL {
+            let count = rows.iter().filter(|row| row.tab == tab).count();
+            assert!(count > 0);
+            assert!(layout.row(count - 1)[1] + ROW_H < layout.done()[1]);
+        }
     }
 
     #[test]
-    fn tooltips_wrap_at_spaces() {
-        let width = |text: &str| text.len() as f32;
-        assert_eq!(wrap("aa bb cc", 5.0, &width), ["aa bb", "cc"]);
-        assert_eq!(wrap("toolongword x", 3.0, &width), ["toolongword", "x"]);
-        assert!(wrap("   ", 5.0, &width).is_empty());
+    fn slider_labels_follow_the_step() {
+        assert_eq!(number_text(20.0, 1.0), "20");
+        assert_eq!(number_text(0.3, 0.01), "0.30");
+    }
+
+    #[test]
+    fn snapping_noise_is_removed() {
+        assert_eq!(clean(0.1 + 0.2), 0.3);
+        assert_eq!(clean(-5.0), -5.0);
+    }
+
+    #[test]
+    fn the_shared_state_survives_a_poisoned_lock() {
+        let _ = std::thread::spawn(|| {
+            let _guard = state();
+            panic!("poison");
+        })
+        .join();
+        assert_eq!(state().size, [0.0, 0.0]);
     }
 }

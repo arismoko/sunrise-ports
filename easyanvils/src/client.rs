@@ -1,15 +1,15 @@
 //! Client-side anvil screen (`MenuScreen`), formattable rename widget (`FormattableEditBox`),
-//! and formatting code reference tooltip (`FormattingGuideWidget`).
+//! and the `?` formatting code reference, a standard `Button` with a tooltip.
 
 use crate::config::{ServerConfig, synced_server_config};
 use crate::formatting::{
-    ALL_FORMATTING_CODES, component_to_string, editable_preview_component, filter_text,
-    is_allowed_chat_char, visible_length,
+    ALL_FORMATTING_CODES, FormattingCode, component_to_string, editable_preview_component,
+    filter_text, is_allowed_chat_char, visible_length,
 };
 use crate::payloads::{RenameItemPayload, channels};
 use crate::server::MENU_ID;
 use mod_api::client::hud_layout::Blend;
-use mod_api::client::widgets::ScreenWidget;
+use mod_api::client::widgets::{Button, ScreenWidget, WidgetTooltip};
 use mod_api::text::TextStyle;
 use mod_api::{
     ClientHost, DrawContext, GameMode, GuiBlitRegion, Identifier, ItemStack, MenuScreen,
@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 const COLOR_WHITE: u32 = 0xFFFF_FFFF;
 const COLOR_LABEL: u32 = 0xFF40_4040;
-const COLOR_YELLOW: u32 = 0xFFFF_FF55;
 const COLOR_COST_OK: u32 = 0xFF80_FF20;
 const COLOR_COST_BAD: u32 = 0xFFFF_6060;
 const COLOR_COST_BG: u32 = 0x4F00_0000;
@@ -78,7 +77,8 @@ pub fn build_anvil_screen(_host: &dyn ClientHost, open: MenuScreenOpen<'_>) -> O
     }))
 }
 
-/// Mounts `AnvilNameField` and (when enabled) `FormattingGuideWidget` on `easyanvils:anvil`.
+/// Mounts `AnvilNameField` and (when enabled) the `?` formatting guide `Button` on
+/// `easyanvils:anvil`.
 pub fn on_screen_init_post(host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
     if event.screen.menu != Some(MENU_ID) {
         return;
@@ -95,9 +95,14 @@ pub fn on_screen_init_post(host: &dyn ClientHost, event: &mut ScreenInitPostEven
 
     if synced_server_config().renaming_supports_formatting {
         let q_width = (host.text_width(&Text::literal("?")).max(6) * 2) as f32;
-        let guide =
-            FormattingGuideWidget::new([left + width - 7.0 - q_width, top + 8.0, q_width, 9.0]);
-        let _ = event.widgets.add_widget(Box::new(guide));
+        // The button has no action: hovering or focusing it shows the guide tooltip.
+        let guide = Button::new(
+            [left + width - 7.0 - q_width, top + 6.0, q_width, 12.0],
+            Text::literal("?"),
+            |_state, _host| {},
+        )
+        .tooltip(formatting_guide(host));
+        let _ = event.widgets.add_button(guide);
     }
 }
 
@@ -669,71 +674,91 @@ impl ScreenWidget for AnvilNameField {
     }
 }
 
-/// Top-right `?` widget displaying all 22 formatting codes in a tooltip on hover
+/// The tooltip of the top-right `?` button: every formatting code on its own line
 /// (`FormattingGuideWidget`).
-struct FormattingGuideWidget {
-    bounds: [f32; 4],
-}
-
-impl FormattingGuideWidget {
-    fn new(bounds: [f32; 4]) -> Self {
-        Self { bounds }
-    }
-}
-
-impl ScreenWidget for FormattingGuideWidget {
-    fn bounds(&self) -> [f32; 4] {
-        self.bounds
-    }
-
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        mouse: [f32; 2],
-        hovered: bool,
-        focused: bool,
-        _partial_tick: f32,
-    ) {
-        let [x, y, w, h] = self.bounds;
-        let active = hovered || focused;
-        let q_w = host.text_width(&Text::literal("?")) as f32;
-        let px = x + ((w - q_w) * 0.5).floor();
-        let py = y + ((h - 9.0) * 0.5).floor();
-        draw.text(
-            "?",
-            [px, py],
-            if active { COLOR_YELLOW } else { COLOR_LABEL },
-            false,
-        );
-
-        if active {
-            let mut lines = Vec::with_capacity(ALL_FORMATTING_CODES.len());
-            for fc in ALL_FORMATTING_CODES {
-                let name_key = format!("gui.easyanvils.chat.formatting.{}", fc.name);
-                let name_text = host
-                    .translate(&name_key)
-                    .unwrap_or_else(|| fc.name.to_owned());
-                let mut name_style = TextStyle::default();
-                // Black and obfuscated stay plain so they remain readable on the dark tooltip
-                if fc.code != '0' && fc.code != 'k' {
-                    if let Some(color_name) = fc.color {
-                        name_style.color = Some(color_name.to_owned());
-                    }
-                    match fc.code {
-                        'l' => name_style.bold = Some(true),
-                        'm' => name_style.strikethrough = Some(true),
-                        'n' => name_style.underlined = Some(true),
-                        'o' => name_style.italic = Some(true),
-                        _ => {}
-                    }
-                }
-                let code_prefix = format!("§{} - ", fc.code);
-                let line = Text::literal(code_prefix)
-                    .append(Text::literal(name_text).with_style(name_style));
-                lines.push(line);
-            }
-            let _ = draw.gui_tooltip(&lines, mouse);
+fn formatting_guide(host: &dyn ClientHost) -> WidgetTooltip {
+    let mut message = Text::literal("");
+    for (index, fc) in ALL_FORMATTING_CODES.iter().enumerate() {
+        if index > 0 {
+            message = message.append(Text::literal("\n"));
         }
+        let name_key = format!("gui.easyanvils.chat.formatting.{}", fc.name);
+        let name = host
+            .translate(&name_key)
+            .unwrap_or_else(|| fc.name.to_owned());
+        message = message.append(guide_line(fc, name));
+    }
+    WidgetTooltip::new(message)
+}
+
+/// One line of the guide, `§c - Red`, with the name styled as the code styles text.
+fn guide_line(fc: &FormattingCode, name: String) -> Text {
+    let mut name_style = TextStyle::default();
+    // Black and obfuscated stay plain so they remain readable on the dark tooltip
+    if fc.code != '0' && fc.code != 'k' {
+        if let Some(color_name) = fc.color {
+            name_style.color = Some(color_name.to_owned());
+        }
+        match fc.code {
+            'l' => name_style.bold = Some(true),
+            'm' => name_style.strikethrough = Some(true),
+            'n' => name_style.underlined = Some(true),
+            'o' => name_style.italic = Some(true),
+            _ => {}
+        }
+    }
+    Text::literal(format!("§{} - ", fc.code)).append(Text::literal(name).with_style(name_style))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formatting::lookup_code;
+
+    fn styled(code: char) -> TextStyle {
+        let fc = lookup_code(code).expect("known formatting code");
+        guide_line(&fc, fc.name.to_owned())
+            .children
+            .remove(0)
+            .style
+            .clone()
+    }
+
+    #[test]
+    fn guide_lines_start_with_the_code() {
+        let fc = lookup_code('c').expect("red");
+        let line = guide_line(&fc, "Red".to_owned());
+        assert_eq!(
+            line.content,
+            mod_api::text::TextContent::Literal("§c - ".to_owned())
+        );
+        assert_eq!(line.children.len(), 1);
+    }
+
+    #[test]
+    fn guide_names_carry_their_colour_or_decoration() {
+        assert_eq!(styled('c').color.as_deref(), Some("red"));
+        assert_eq!(styled('l').bold, Some(true));
+        assert_eq!(styled('m').strikethrough, Some(true));
+        assert_eq!(styled('n').underlined, Some(true));
+        assert_eq!(styled('o').italic, Some(true));
+    }
+
+    #[test]
+    fn black_and_obfuscated_stay_plain_on_the_dark_tooltip() {
+        assert_eq!(styled('0'), TextStyle::default());
+        assert_eq!(styled('k'), TextStyle::default());
+    }
+
+    #[test]
+    fn every_formatting_code_has_a_guide_line() {
+        for fc in &ALL_FORMATTING_CODES {
+            assert_eq!(guide_line(fc, fc.name.to_owned()).children.len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_name_limit_is_the_originals() {
+        assert_eq!(MAX_VISIBLE_NAME_LEN, 50);
     }
 }

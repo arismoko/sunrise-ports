@@ -5,7 +5,7 @@ Easy Anvils overhauls vanilla anvils without breaking balance:
 - **Persistent contents**: items stay inside anvils when you close the screen, persist across saves, survive damage and repair stages, drop when broken, and work with hoppers and redstone comparators.
 - **Configurable costs & prior work penalty**: removes the "Too Expensive!" cap by default (`too_expensive_limit = -1`), caps prior work penalty growth (`LIMITED`, `VANILLA`, or `NONE`), makes renames free (`ALL_ITEMS`, `NAME_TAGS_ONLY`, or `NEVER`), halves enchanted book costs, and lets you tune repair costs and durability bonuses.
 - **Iron block anvil repair**: right-click or dispense an iron block onto a chipped or damaged anvil to repair it by one damage stage.
-- **Formatted renaming**: use `§` colour and style codes in the anvil rename field, with a `?` formatting guide tooltip in the top-right corner.
+- **Formatted renaming**: use `§` colour and style codes in the anvil rename field, with a `?` button in the top-right corner whose tooltip lists every formatting code.
 - **Works with other mods' anvil recipes**: their `anvil_update` listeners run in Easy Anvils' anvil menu.
 - **Lower break chance & risk-free renaming**: reduces anvil wear to 5% by default and prevents breakage when only renaming.
 

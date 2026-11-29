@@ -6,7 +6,7 @@ Bridging Mod brings Bedrock-style reach-around placement to Sunrise so you can b
 - **Slab & trapdoor alignment**: aligns horizontally bridged slabs and trapdoors to your standing height and combines vertically bridged slabs into double slabs.
 - **Crosshair indicator**: draws inverted-blend directional arrows around your crosshair (`up`, `down`, `horizontal`) whenever reach-around placement is active, shifting cleanly when F3 is open.
 - **Configurable block outlines & F3 trace**: highlights the target block in your chosen color and opacity, with optional outlines for normal block placement and an F3 debug trace of every checked voxel.
-- **Flexible controls**: bind **Toggle Reacharound Placement** (default `,`) in **Options → Controls**, restrict bridging to horizontal/vertical axes or crouching, skip torches, toggle non-solid block replacement, and adjust minimum distance, snap strength, adjacency, and perspective lock on its own tabbed config screen (**Options → Mods → Bridging Mod → Config**) or in `config/bridgingmod.toml`.
+- **Flexible controls**: bind **Toggle Reacharound Placement** (default `,`) in **Options → Controls**, restrict bridging to horizontal/vertical axes or crouching, skip torches, toggle non-solid block replacement, and adjust minimum distance, snap strength, adjacency, and perspective lock on its own tabbed config screen of vanilla-style checkboxes, cycle buttons and sliders (**Options → Mods → Bridging Mod → Config**) or in `config/bridgingmod.toml`.
 
 Client-side only: works in single player and on any multiplayer server.
 

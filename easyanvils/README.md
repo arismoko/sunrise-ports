@@ -10,7 +10,7 @@ A Sunrise 26.3 port of [Easy Anvils](https://github.com/Fuzss/easyanvils) by Fuz
 - **Free renames & tunable repair/book costs**: free renaming for all items by default (`ALL_ITEMS`, `NAME_TAGS_ONLY`, or `NEVER`), halved enchanted book costs, and configurable material/item repair costs and durability bonuses.
 - **Iron block anvil repair**: right-click a chipped or damaged anvil with an iron block—or dispense an iron block into one—to repair it by one damage stage, with anvil sound and particles.
 - **Reduced break chance & risk-free renaming**: 5% break chance by default (`anvil_break_chance = 0.05`) and zero break chance when only renaming (`risk_free_anvil_renaming = true`).
-- **Formatted item renaming**: supports `§` formatting codes directly in the anvil rename field (with live styled preview, 50 visible-character limit, and a top-right `?` formatting guide tooltip).
+- **Formatted item renaming**: supports `§` formatting codes directly in the anvil rename field (with live styled preview, 50 visible-character limit, and a top-right `?` button whose tooltip lists every formatting code).
 - **Hopper & comparator support**: hoppers can insert items into anvils from the top or sides (no bottom extraction); redstone comparators read the anvil's fill level.
 - **Other mods' anvil recipes**: the custom anvil menu runs every mod's `anvil_update` listeners (`PlayerRef::anvil_update`, NeoForge's `CommonHooks.onAnvilUpdate`), so their recipes, cost changes and repair rules work in it.
 - **Data pack tag**: `easyanvils:unaltered_anvils` (block tag) to keep specific anvils on vanilla's anvil menu.
