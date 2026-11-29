@@ -503,7 +503,7 @@ impl DynamicFpsConfig {
 
         out.push_str("[general]\n");
         out.push_str(&format!("enabled = {}\n", self.enabled));
-        out.push_str("# uncap_menu_frame_rate requires sunrise-org/sunrise#5550\n");
+        out.push_str("# Lift the game's menu frame rate limit while no world is open\n");
         out.push_str(&format!(
             "uncap_menu_frame_rate = {}\n",
             self.uncap_menu_frame_rate
