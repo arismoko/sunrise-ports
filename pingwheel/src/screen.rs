@@ -1,23 +1,33 @@
 use crate::client::send_channel_update;
 use crate::config::{
     ClientConfig, MAX_CHANNEL_LENGTH, MAX_CORRECTION_PERIOD, MAX_PING_DISTANCE, MAX_PING_DURATION,
-    MOD_ID, client_config, persist_client_config, update_client_config,
+    MOD_ID, PlayerInfoMode, TeamColorMode, client_config, persist_client_config,
+    update_client_config,
 };
 use mod_api::text::TextStyle;
 use mod_api::{
-    Button, ClientHost, DrawContext, ScreenView, ScreenWidget, ScreenWidgets, Text, TextField,
+    Button, Checkbox, ClientHost, CycleButton, DrawContext, ScreenView, ScreenWidgets, Slider,
+    StringWidget, Text, TextField,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const WHITE: u32 = 0xFFFF_FFFF;
 const GRAY: u32 = 0xFFA0_A0A0;
-const SLIDER_BG: u32 = 0xFF20_2020;
-const SLIDER_BORDER: u32 = 0xFF80_8080;
-const SLIDER_BORDER_HOVER: u32 = 0xFFFF_FFFF;
-const SLIDER_HANDLE: u32 = 0xFFC6_C6C6;
-const SLIDER_HANDLE_HOVER: u32 = 0xFFFF_FFFF;
+
+const COL_W: f32 = 150.0;
+const ROW_H: f32 = 20.0;
+const GAP_X: f32 = 10.0;
+const GAP_Y: f32 = 24.0;
+const TOP_OFFSET: f32 = 36.0;
+/// Rows of settings above the channel box (slider, slider, toggle, cycle, size slider).
+const SETTING_ROWS: f32 = 5.0;
+const CHANNEL_GAP: f32 = 16.0;
 
 static CHANNEL_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Top edge of the channel text field on a screen whose top edge is `screen_top`.
+fn channel_y(screen_top: f32) -> f32 {
+    screen_top + TOP_OFFSET + GAP_Y * SETTING_ROWS + CHANNEL_GAP
+}
 
 pub fn is_our_screen(screen: &ScreenView<'_>) -> bool {
     screen.mod_screen == Some(MOD_ID)
@@ -35,157 +45,120 @@ pub fn on_screen_init_post(
     let cfg = client_config();
     let [sx, sy, sw, sh] = screen.rect;
     let cx = sx + sw * 0.5;
-    let col_w = 150.0_f32;
-    let row_h = 20.0_f32;
-    let gap_x = 10.0_f32;
-    let gap_y = 24.0_f32;
-    let left_x = cx - col_w - gap_x * 0.5;
-    let right_x = cx + gap_x * 0.5;
-    let top_y = sy + 36.0;
+    let left_x = cx - COL_W - GAP_X * 0.5;
+    let right_x = cx + GAP_X * 0.5;
+    let top_y = sy + TOP_OFFSET;
+
+    widgets.add_widget(Box::new(
+        StringWidget::new(
+            [sx, sy + 14.0, sw, 9.0],
+            Text::translate_with_fallback(
+                "settings.pingwheel.title",
+                "Ping Wheel Settings",
+                vec![],
+            ),
+        )
+        .centered(true),
+    ));
 
     // Row 0: Ping Volume | Ping Duration
-    widgets.add_widget(Box::new(IntSlider::new(
-        [left_x, top_y, col_w, row_h],
-        0,
-        100,
-        1,
+    widgets.add_widget(Box::new(int_slider(
+        [left_x, top_y, COL_W, ROW_H],
+        (0, 100, 1),
         cfg.ping_volume,
-        format_volume_label,
-        |host, value| {
-            let updated = update_client_config(|c| c.ping_volume = value);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-        },
+        volume_label,
+        |c, value| c.ping_volume = value,
     )));
-    widgets.add_widget(Box::new(IntSlider::new(
-        [right_x, top_y, col_w, row_h],
-        1,
-        MAX_PING_DURATION,
-        1,
+    widgets.add_widget(Box::new(int_slider(
+        [right_x, top_y, COL_W, ROW_H],
+        (1, MAX_PING_DURATION, 1),
         cfg.ping_duration,
-        format_duration_label,
-        |host, value| {
-            let updated = update_client_config(|c| c.ping_duration = value);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-        },
+        duration_label,
+        |c, value| c.ping_duration = value,
     )));
 
     // Row 1: Ping Distance | Correction Period
-    widgets.add_widget(Box::new(IntSlider::new(
-        [left_x, top_y + gap_y, col_w, row_h],
-        0,
-        MAX_PING_DISTANCE,
-        16,
+    widgets.add_widget(Box::new(int_slider(
+        [left_x, top_y + GAP_Y, COL_W, ROW_H],
+        (0, MAX_PING_DISTANCE, 16),
         cfg.ping_distance,
-        format_distance_label,
-        |host, value| {
-            let updated = update_client_config(|c| c.ping_distance = value);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-        },
+        distance_label,
+        |c, value| c.ping_distance = value,
     )));
-    widgets.add_widget(Box::new(IntSlider::new(
-        [right_x, top_y + gap_y, col_w, row_h],
-        1,
-        (MAX_CORRECTION_PERIOD * 10.0) as i32,
-        1,
+    widgets.add_widget(Box::new(int_slider(
+        [right_x, top_y + GAP_Y, COL_W, ROW_H],
+        (1, (MAX_CORRECTION_PERIOD * 10.0) as i32, 1),
         (cfg.correction_period * 10.0).round() as i32,
-        format_correction_label,
-        |host, tenths| {
-            let updated = update_client_config(|c| c.correction_period = tenths as f32 / 10.0);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-        },
+        correction_label,
+        |c, tenths| c.correction_period = tenths as f32 / 10.0,
     )));
 
     // Row 2: Item Icons | Direction Indicator
-    widgets.add_button(Button::new(
-        [left_x, top_y + gap_y * 2.0, col_w, row_h],
-        format_bool_option(
-            "settings.pingwheel.item_icon_visible",
-            cfg.item_icon_visible,
-        ),
-        |state, host| {
-            let updated = update_client_config(|c| c.item_icon_visible = !c.item_icon_visible);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-            state.label = format_bool_option(
+    widgets.add_widget(Box::new(
+        Checkbox::new(
+            [left_x, top_y + GAP_Y * 2.0, COL_W, ROW_H],
+            Text::translate_with_fallback(
                 "settings.pingwheel.item_icon_visible",
-                updated.item_icon_visible,
-            );
-        },
+                "Item Icons",
+                vec![],
+            ),
+            cfg.item_icon_visible,
+        )
+        .on_change(|checked, host| apply_setting(host, |c| c.item_icon_visible = checked)),
     ));
-    widgets.add_button(Button::new(
-        [right_x, top_y + gap_y * 2.0, col_w, row_h],
-        format_bool_option(
-            "settings.pingwheel.direction_indicator_visible",
-            cfg.direction_indicator_visible,
-        ),
-        |state, host| {
-            let updated = update_client_config(|c| {
-                c.direction_indicator_visible = !c.direction_indicator_visible
-            });
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-            state.label = format_bool_option(
+    widgets.add_widget(Box::new(
+        Checkbox::new(
+            [right_x, top_y + GAP_Y * 2.0, COL_W, ROW_H],
+            Text::translate_with_fallback(
                 "settings.pingwheel.direction_indicator_visible",
-                updated.direction_indicator_visible,
-            );
-        },
+                "Direction Indicator",
+                vec![],
+            ),
+            cfg.direction_indicator_visible,
+        )
+        .on_change(|checked, host| {
+            apply_setting(host, |c| c.direction_indicator_visible = checked)
+        }),
     ));
 
     // Row 3: Player Info | Team Color
-    widgets.add_button(Button::new(
-        [left_x, top_y + gap_y * 3.0, col_w, row_h],
-        format_enum_option(
-            "settings.pingwheel.player_info_mode",
-            cfg.player_info_mode.as_str(),
-        ),
-        |state, host| {
-            let updated = update_client_config(|c| c.player_info_mode = c.player_info_mode.next());
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-            state.label = format_enum_option(
-                "settings.pingwheel.player_info_mode",
-                updated.player_info_mode.as_str(),
-            );
-        },
-    ));
-    widgets.add_button(Button::new(
-        [right_x, top_y + gap_y * 3.0, col_w, row_h],
-        format_enum_option(
-            "settings.pingwheel.team_color_mode",
-            cfg.team_color_mode.as_str(),
-        ),
-        |state, host| {
-            let updated = update_client_config(|c| c.team_color_mode = c.team_color_mode.next());
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-            state.label = format_enum_option(
-                "settings.pingwheel.team_color_mode",
-                updated.team_color_mode.as_str(),
-            );
-        },
-    ));
-
-    // Row 4: Ping Size
-    widgets.add_widget(Box::new(IntSlider::new(
-        [left_x, top_y + gap_y * 4.0, col_w, row_h],
-        40,
-        300,
-        10,
-        cfg.ping_size,
-        format_size_label,
-        |host, value| {
-            let updated = update_client_config(|c| c.ping_size = value);
-            updated.write_to_host_settings(host);
-            persist_client_config(host.config_dir(), &updated);
-        },
+    widgets.add_widget(Box::new(mode_cycle(
+        [left_x, top_y + GAP_Y * 3.0, COL_W, ROW_H],
+        "settings.pingwheel.player_info_mode",
+        (0..PLAYER_INFO_MODE_COUNT)
+            .map(|i| PlayerInfoMode::from_index(i).as_str())
+            .collect(),
+        cfg.player_info_mode.to_index(),
+        |c, index| c.player_info_mode = PlayerInfoMode::from_index(index),
+    )));
+    widgets.add_widget(Box::new(mode_cycle(
+        [right_x, top_y + GAP_Y * 3.0, COL_W, ROW_H],
+        "settings.pingwheel.team_color_mode",
+        (0..TEAM_COLOR_MODE_COUNT)
+            .map(|i| TeamColorMode::from_index(i).as_str())
+            .collect(),
+        cfg.team_color_mode.to_index(),
+        |c, index| c.team_color_mode = TeamColorMode::from_index(index),
     )));
 
-    // Channel text field
-    let channel_y = top_y + gap_y * 5.0 + 16.0;
+    // Row 4: Ping Size
+    widgets.add_widget(Box::new(int_slider(
+        [left_x, top_y + GAP_Y * 4.0, COL_W, ROW_H],
+        (40, 300, 10),
+        cfg.ping_size,
+        size_label,
+        |c, value| c.ping_size = value,
+    )));
+
+    // Channel text field and its label
+    let channel_y = channel_y(sy);
+    widgets.add_widget(Box::new(
+        StringWidget::new(
+            [cx - 100.0, channel_y - 12.0, 200.0, 9.0],
+            Text::translate_with_fallback("settings.pingwheel.channel", "Ping Channel", vec![]),
+        )
+        .color(GRAY),
+    ));
     let server_addr = host
         .client_session()
         .client_server()
@@ -233,6 +206,7 @@ pub fn on_screen_init_post(
     ));
 }
 
+/// Only the channel tooltip is drawn by hand; the title, label and controls are mounted widgets.
 pub fn on_screen_render_post(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
@@ -244,18 +218,7 @@ pub fn on_screen_render_post(
 
     let [sx, sy, sw, _] = screen.rect;
     let cx = sx + sw * 0.5;
-
-    let title = host
-        .translate("settings.pingwheel.title")
-        .unwrap_or_else(|| "Ping Wheel Settings".to_owned());
-    let title_w = draw.text_width(&title);
-    draw.text(&title, [cx - title_w * 0.5, sy + 14.0], WHITE, true);
-
-    let channel_y = sy + 36.0 + 24.0 * 5.0 + 16.0;
-    let channel_label = host
-        .translate("settings.pingwheel.channel")
-        .unwrap_or_else(|| "Ping Channel".to_owned());
-    draw.text(&channel_label, [cx - 100.0, channel_y - 12.0], GRAY, false);
+    let channel_y = channel_y(sy);
 
     // Show channel tooltip when hovering over the channel box.
     let [mx, my] = screen.mouse;
@@ -278,93 +241,115 @@ pub fn take_channel_dirty() -> bool {
     CHANNEL_DIRTY.swap(false, Ordering::Relaxed)
 }
 
-fn format_volume_label(host: &dyn ClientHost, value: i32) -> String {
-    let val_str = if value == 0 {
-        host.translate("options.off")
-            .unwrap_or_else(|| "OFF".to_owned())
-    } else {
-        format!("{value}%")
-    };
-    format_setting_pair(
-        host,
-        "settings.pingwheel.ping_volume",
-        "Ping Volume",
-        &val_str,
-    )
+/// Applies one settings change to the live config, the Options > Mods page and the config file.
+fn apply_setting(host: &mut dyn ClientHost, change: impl FnOnce(&mut ClientConfig)) {
+    let updated = update_client_config(change);
+    updated.write_to_host_settings(host);
+    persist_client_config(host.config_dir(), &updated);
 }
 
-fn format_duration_label(host: &dyn ClientHost, value: i32) -> String {
-    let val_str = if value >= MAX_PING_DURATION {
-        host.translate("value.pingwheel.infinite")
-            .unwrap_or_else(|| "∞".to_owned())
-    } else {
-        format!("{value}s")
-    };
-    format_setting_pair(
-        host,
-        "settings.pingwheel.ping_duration",
-        "Ping Duration",
-        &val_str,
+/// An integer slider `(min, max, step)` whose label is `label(value)` and whose changes go to
+/// `apply`.
+fn int_slider(
+    rect: [f32; 4],
+    (min, max, step): (i32, i32, i32),
+    value: i32,
+    label: fn(i32) -> Text,
+    apply: fn(&mut ClientConfig, i32),
+) -> Slider {
+    Slider::new(
+        rect,
+        f64::from(min),
+        f64::from(max),
+        f64::from(step),
+        f64::from(value),
+        label(value),
     )
+    .label_format(move |v| label(v.round() as i32))
+    .on_change(move |v, host| apply_setting(host, |c| apply(c, v.round() as i32)))
 }
 
-fn format_distance_label(host: &dyn ClientHost, value: i32) -> String {
-    let val_str = if value == 0 {
-        host.translate("value.pingwheel.hidden")
-            .unwrap_or_else(|| "Hidden".to_owned())
+const PLAYER_INFO_MODE_COUNT: usize = 4;
+const TEAM_COLOR_MODE_COUNT: usize = 4;
+
+/// A button cycling through `variants`, each shown as "`key`: variant", starting at `current`;
+/// every change goes to `apply` with the new index.
+fn mode_cycle(
+    rect: [f32; 4],
+    key: &'static str,
+    variants: Vec<&'static str>,
+    current: usize,
+    apply: fn(&mut ClientConfig, usize),
+) -> CycleButton {
+    let values = variants
+        .into_iter()
+        .map(|variant| format_enum_option(key, variant))
+        .collect();
+    let mut button = CycleButton::new(rect, values)
+        .on_change(move |index, host| apply_setting(host, |c| apply(c, index)));
+    button.set_index(current);
+    button
+}
+
+fn volume_label(value: i32) -> Text {
+    let shown = if value == 0 {
+        Text::translate_with_fallback("options.off", "OFF", vec![])
+    } else {
+        Text::literal(format!("{value}%"))
+    };
+    setting_label("settings.pingwheel.ping_volume", "Ping Volume", shown)
+}
+
+fn duration_label(value: i32) -> Text {
+    let shown = if value >= MAX_PING_DURATION {
+        infinite()
+    } else {
+        Text::literal(format!("{value}s"))
+    };
+    setting_label("settings.pingwheel.ping_duration", "Ping Duration", shown)
+}
+
+fn distance_label(value: i32) -> Text {
+    let shown = if value == 0 {
+        Text::translate_with_fallback("value.pingwheel.hidden", "Hidden", vec![])
     } else if value >= MAX_PING_DISTANCE {
-        host.translate("value.pingwheel.infinite")
-            .unwrap_or_else(|| "∞".to_owned())
+        infinite()
     } else {
-        format!("{value}m")
+        Text::literal(format!("{value}m"))
     };
-    format_setting_pair(
-        host,
-        "settings.pingwheel.ping_distance",
-        "Ping Distance",
-        &val_str,
-    )
+    setting_label("settings.pingwheel.ping_distance", "Ping Distance", shown)
 }
 
-fn format_correction_label(host: &dyn ClientHost, tenths: i32) -> String {
+fn correction_label(tenths: i32) -> Text {
     let secs = tenths as f32 / 10.0;
-    let val_str = if secs >= MAX_CORRECTION_PERIOD {
-        host.translate("value.pingwheel.infinite")
-            .unwrap_or_else(|| "∞".to_owned())
+    let shown = if secs >= MAX_CORRECTION_PERIOD {
+        infinite()
     } else {
-        format!("{secs:.1}s")
+        Text::literal(format!("{secs:.1}s"))
     };
-    format_setting_pair(
-        host,
+    setting_label(
         "settings.pingwheel.correction_period",
         "Correction Period",
-        &val_str,
+        shown,
     )
 }
 
-fn format_size_label(host: &dyn ClientHost, value: i32) -> String {
-    let val_str = format!("{value}%");
-    format_setting_pair(host, "settings.pingwheel.ping_size", "Ping Size", &val_str)
+fn size_label(value: i32) -> Text {
+    setting_label(
+        "settings.pingwheel.ping_size",
+        "Ping Size",
+        Text::literal(format!("{value}%")),
+    )
 }
 
-fn format_setting_pair(
-    host: &dyn ClientHost,
-    key: &str,
-    fallback_label: &str,
-    value: &str,
-) -> String {
-    match host.translate(key) {
-        Some(template) if template.contains("%s") => template.replacen("%s", value, 1),
-        Some(label) => format!("{label}: {value}"),
-        None => format!("{fallback_label}: {value}"),
-    }
+fn infinite() -> Text {
+    Text::translate_with_fallback("value.pingwheel.infinite", "∞", vec![])
 }
 
-fn format_bool_option(key: &str, value: bool) -> Text {
-    let state_key = if value { "options.on" } else { "options.off" };
-    Text::translate(key, Vec::new())
-        .append(Text::literal(": "))
-        .append(Text::translate(state_key, Vec::new()))
+/// The slider label: the language's "Name: %s" template filled with `shown`, or "Name: shown"
+/// where a language lacks the key.
+fn setting_label(key: &str, fallback_name: &str, shown: Text) -> Text {
+    Text::translate_with_fallback(key, format!("{fallback_name}: %s"), vec![shown])
 }
 
 fn format_enum_option(key: &str, variant: &str) -> Text {
@@ -376,162 +361,128 @@ fn format_enum_option(key: &str, variant: &str) -> Text {
         ))
 }
 
-struct IntSlider {
-    rect: [f32; 4],
-    min: i32,
-    max: i32,
-    step: i32,
-    value: i32,
-    dragging: bool,
-    format_label: fn(&dyn ClientHost, i32) -> String,
-    on_change: fn(&mut dyn ClientHost, i32),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl IntSlider {
-    fn new(
-        rect: [f32; 4],
-        min: i32,
-        max: i32,
-        step: i32,
-        value: i32,
-        format_label: fn(&dyn ClientHost, i32) -> String,
-        on_change: fn(&mut dyn ClientHost, i32),
-    ) -> Self {
-        Self {
-            rect,
-            min,
-            max,
-            step: step.max(1),
-            value: value.clamp(min, max),
-            dragging: false,
-            format_label,
-            on_change,
+    fn arg(label: &Text) -> Option<&Text> {
+        match &label.content {
+            mod_api::text::TextContent::Translatable { arguments, .. } => arguments.first(),
+            _ => None,
         }
     }
 
-    fn ratio(&self) -> f32 {
-        let span = (self.max - self.min).max(1) as f32;
-        ((self.value - self.min) as f32 / span).clamp(0.0, 1.0)
+    #[test]
+    fn labels_keep_the_original_value_formatting() {
+        assert_eq!(arg(&volume_label(55)), Some(&Text::literal("55%")));
+        assert_eq!(
+            arg(&volume_label(0)),
+            Some(&Text::translate_with_fallback("options.off", "OFF", vec![]))
+        );
+        assert_eq!(arg(&duration_label(12)), Some(&Text::literal("12s")));
+        assert_eq!(arg(&duration_label(MAX_PING_DURATION)), Some(&infinite()));
+        assert_eq!(arg(&distance_label(256)), Some(&Text::literal("256m")));
+        assert_eq!(arg(&distance_label(MAX_PING_DISTANCE)), Some(&infinite()));
+        assert_eq!(arg(&correction_label(15)), Some(&Text::literal("1.5s")));
+        assert_eq!(arg(&correction_label(50)), Some(&infinite()));
+        assert_eq!(arg(&size_label(100)), Some(&Text::literal("100%")));
     }
 
-    fn set_from_mouse(&mut self, host: &mut dyn ClientHost, mouse_x: f32) {
-        let [x, _, w, _] = self.rect;
-        let usable = (w - 8.0).max(1.0);
-        let t = ((mouse_x - (x + 4.0)) / usable).clamp(0.0, 1.0);
-        let raw = self.min as f32 + t * (self.max - self.min) as f32;
-        let steps = ((raw - self.min as f32) / self.step as f32).round() as i32;
-        let snapped = (self.min + steps * self.step).clamp(self.min, self.max);
-        if snapped != self.value {
-            self.value = snapped;
-            (self.on_change)(host, snapped);
-        }
-    }
-}
-
-impl ScreenWidget for IntSlider {
-    fn bounds(&self) -> [f32; 4] {
-        self.rect
-    }
-
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        _mouse: [f32; 2],
-        hovered: bool,
-        focused: bool,
-        _partial_tick: f32,
-    ) {
-        let [x, y, w, h] = self.rect;
-        let active = hovered || focused || self.dragging;
-        let border = if active {
-            SLIDER_BORDER_HOVER
-        } else {
-            SLIDER_BORDER
-        };
-        draw.fill([x, y, w, h], border);
-        draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], SLIDER_BG);
-
-        let handle_x = x + self.ratio() * (w - 8.0);
-        let handle_col = if active {
-            SLIDER_HANDLE_HOVER
-        } else {
-            SLIDER_HANDLE
-        };
-        draw.fill([handle_x, y, 8.0, h], handle_col);
-
-        let label = (self.format_label)(host, self.value);
-        let tw = draw.text_width(&label);
-        draw.text(
-            &label,
-            [x + (w - tw) * 0.5, y + (h - 8.0) * 0.5],
-            WHITE,
-            true,
+    #[test]
+    fn distance_zero_reads_hidden() {
+        assert_eq!(
+            arg(&distance_label(0)),
+            Some(&Text::translate_with_fallback(
+                "value.pingwheel.hidden",
+                "Hidden",
+                vec![]
+            ))
         );
     }
 
-    fn mouse_clicked(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-        _double_click: bool,
-    ) -> bool {
-        if button != 0 {
-            return false;
-        }
-        self.dragging = true;
-        self.set_from_mouse(host, mouse[0]);
-        true
+    #[test]
+    fn setting_label_falls_back_to_name_and_value() {
+        assert_eq!(
+            setting_label("k", "Name", Text::literal("v")),
+            Text::translate_with_fallback("k", "Name: %s", vec![Text::literal("v")])
+        );
     }
 
-    fn mouse_dragged(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _delta: [f32; 2],
-        _modifiers: u32,
-    ) -> bool {
-        if button != 0 || !self.dragging {
-            return false;
-        }
-        self.set_from_mouse(host, mouse[0]);
-        true
+    #[test]
+    fn int_slider_snaps_and_labels_its_start_value() {
+        let slider = int_slider(
+            [0.0, 0.0, COL_W, ROW_H],
+            (0, MAX_PING_DISTANCE, 16),
+            100,
+            distance_label,
+            |c, value| c.ping_distance = value,
+        );
+        assert_eq!(slider.value(), 96.0);
+        assert_eq!(slider.message(), &distance_label(96));
+        assert_eq!((slider.min(), slider.max()), (0.0, 2048.0));
     }
 
-    fn mouse_released(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        _mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-    ) -> bool {
-        if button == 0 && self.dragging {
-            self.dragging = false;
-            return true;
-        }
-        false
+    #[test]
+    fn correction_slider_runs_in_tenths() {
+        let slider = int_slider(
+            [0.0, 0.0, COL_W, ROW_H],
+            (1, (MAX_CORRECTION_PERIOD * 10.0) as i32, 1),
+            (1.0_f32 * 10.0).round() as i32,
+            correction_label,
+            |c, tenths| c.correction_period = tenths as f32 / 10.0,
+        );
+        assert_eq!(slider.value(), 10.0);
+        assert_eq!(slider.message(), &correction_label(10));
+        assert_eq!(slider.max(), 50.0);
     }
 
-    fn key_pressed(
-        &mut self,
-        host: &mut dyn ClientHost,
-        key: &str,
-        _repeat: bool,
-        _modifiers: u32,
-    ) -> bool {
-        let delta = match key {
-            "key.keyboard.left" => -self.step,
-            "key.keyboard.right" => self.step,
-            _ => return false,
-        };
-        let next = (self.value + delta).clamp(self.min, self.max);
-        if next != self.value {
-            self.value = next;
-            (self.on_change)(host, next);
+    #[test]
+    fn mode_cycles_follow_config_index_order() {
+        for mode in [
+            PlayerInfoMode::Hold,
+            PlayerInfoMode::Disabled,
+            PlayerInfoMode::Always,
+            PlayerInfoMode::Compact,
+        ] {
+            let button = mode_cycle(
+                [0.0, 0.0, COL_W, ROW_H],
+                "settings.pingwheel.player_info_mode",
+                (0..PLAYER_INFO_MODE_COUNT)
+                    .map(|i| PlayerInfoMode::from_index(i).as_str())
+                    .collect(),
+                mode.to_index(),
+                |c, index| c.player_info_mode = PlayerInfoMode::from_index(index),
+            );
+            assert_eq!(button.values().len(), PLAYER_INFO_MODE_COUNT);
+            assert_eq!(
+                button.value(),
+                Some(&format_enum_option(
+                    "settings.pingwheel.player_info_mode",
+                    mode.as_str()
+                ))
+            );
         }
-        true
+        let team = mode_cycle(
+            [0.0, 0.0, COL_W, ROW_H],
+            "settings.pingwheel.team_color_mode",
+            (0..TEAM_COLOR_MODE_COUNT)
+                .map(|i| TeamColorMode::from_index(i).as_str())
+                .collect(),
+            TeamColorMode::PingOnly.to_index(),
+            |c, index| c.team_color_mode = TeamColorMode::from_index(index),
+        );
+        assert_eq!(team.index(), 2);
+        assert_eq!(
+            team.value(),
+            Some(&format_enum_option(
+                "settings.pingwheel.team_color_mode",
+                "ping_only"
+            ))
+        );
+    }
+
+    #[test]
+    fn channel_box_sits_below_the_five_setting_rows() {
+        assert_eq!(channel_y(0.0), 36.0 + 24.0 * 5.0 + 16.0);
     }
 }

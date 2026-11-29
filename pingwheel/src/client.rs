@@ -13,10 +13,10 @@ use crate::screen;
 use mod_api::client::hud_layout::{Blend, PoseOp};
 use mod_api::text::TextStyle;
 use mod_api::{
-    ClientCommandRegistration, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
-    CrosshairTarget, DrawContext, GuiBlitRegion, GuiCanvas, GuiDrawError, Identifier, ItemStack,
-    KeyConflictContext, KeyRegistration, ModKeyMappingRef, PackType, Registrar, SoundPlay,
-    SoundRef, SoundSource, SoundState, Text, VanillaKeyMappingRef,
+    ClientCommandRegistration, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext,
+    Command, CommandArgumentValue, CrosshairTarget, DrawContext, GuiBlitRegion, GuiCanvas,
+    GuiDrawError, Identifier, ItemStack, KeyConflictContext, KeyRegistration, ModKeyMappingRef,
+    PackType, Registrar, SoundPlay, SoundRef, SoundSource, SoundState, Text, VanillaKeyMappingRef,
 };
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_4, PI};
@@ -513,6 +513,14 @@ fn clip_modes(sneaking: bool) -> (ClipBlock, ClipFluid) {
     }
 }
 
+/// The point a level ray stopped at, `None` for a miss or a ray that ran into an unloaded column.
+fn block_hit_location(outcome: ClipOutcome) -> Option<[f64; 3]> {
+    match outcome {
+        ClipOutcome::Hit(hit) => Some(hit.location),
+        _ => None,
+    }
+}
+
 fn perform_ping_action(host: &mut dyn ClientHost, cfg: &ClientConfig) {
     let game_time = host.clock().map(|c| c.game_time).unwrap_or(0);
     let sequence = {
@@ -551,9 +559,21 @@ fn perform_ping_action(host: &mut dyn ClientHost, cfg: &ClientConfig) {
 
     let level = host.level(&camera.dimension);
 
+    // `Entity.pick` clips with `CollisionContext.of(entity)`; a miss, an unloaded column or a
+    // refused ray all fall through to the host raycast, as the old `Option` result did.
     let block_hit_pos: Option<[f64; 3]> = level
-        .and_then(|lvl| lvl.clip(&*host, start, end, clip_block, clip_fluid))
-        .and_then(|hit| (!hit.miss).then_some(hit.location))
+        .and_then(|lvl| {
+            lvl.clip(
+                &*host,
+                start,
+                end,
+                clip_block,
+                clip_fluid,
+                CollisionContext::Entity(cam_entity),
+            )
+            .ok()
+        })
+        .and_then(block_hit_location)
         .or_else(|| host.raycast(max_dist as f32).map(|h| [h.x, h.y, h.z]));
 
     let entity_hit = level.and_then(|lvl| {
@@ -974,6 +994,27 @@ fn colored(text: Text, color: &str) -> Text {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn block_hit_location_only_reads_a_hit() {
+        let hit = mod_api::ClipHit {
+            miss: false,
+            block: [1, 64, 2],
+            face: mod_api::BlockFace::Up,
+            location: [1.5, 65.0, 2.5],
+            inside: false,
+            world_border: false,
+        };
+        assert_eq!(
+            super::block_hit_location(ClipOutcome::Hit(hit)),
+            Some([1.5, 65.0, 2.5])
+        );
+        assert_eq!(super::block_hit_location(ClipOutcome::Miss), None);
+        assert_eq!(
+            super::block_hit_location(ClipOutcome::Unloaded { at: [0, 0, 0] }),
+            None
+        );
+    }
+
     #[test]
     fn clip_modes_match_original_raycast() {
         assert!(matches!(

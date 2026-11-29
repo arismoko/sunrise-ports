@@ -14,6 +14,7 @@ A Sunrise 26.3 port of [Ping Wheel](https://github.com/LukenSkyne/Minecraft-Ping
 - **Directional ping audio**: plays `pingwheel:ping` as a 3D directional sound whose position tracks the direction from the player toward the ping as you move.
 - **Channels, vanilla teams, and server controls**: isolate pings by named channel (saved per server address) or vanilla scoreboard team (`auto`, `disabled`, `global`, `team_only`), toggle player tracking, and enforce a configurable token-bucket rate limit on the server.
 - **Settings screen and Options → Mods**: configure all options in-game via the **Open Settings** keybind, `/pingwheel config`, **Options → Mods → Ping Wheel**, or `config/pingwheel-client.toml` and `config/pingwheel-server.toml`.
+- **Standard widgets**: the settings screen is built from Sunrise's screen widgets (`Slider` for the numeric options, `Checkbox` for **Item Icons** and **Direction Indicator**, `CycleButton` for **Player Info** and **Team Color**, `StringWidget` labels, `TextField` and `Button`), so it gets vanilla art, focus, Tab traversal and narration.
 - **9 languages**: includes all 9 upstream translations (`de_de`, `en_us`, `es_ar`, `fr_fr`, `pl_pl`, `tr_tr`, `uk_ua`, `zh_cn`, `zh_tw`).
 
 ## Differences from the original

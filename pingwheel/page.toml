@@ -8,7 +8,7 @@ Ping Wheel lets players mark locations and entities in the world for their teamm
 - **Custom ping icon**: resource packs can replace the marker with `assets/pingwheel/textures/ping.png`.
 - **Directional audio alerts**: plays a spatialized ping sound that updates its direction relative to the player as you move.
 - **Channels & server moderation**: supports per-server private channels (`/pingwheel channel`), vanilla scoreboard team scoping (`auto`, `disabled`, `global`, `team_only`), a player-tracking toggle, and a configurable rate limiter via `/pingwheel-server` and `config/pingwheel-server.toml`.
-- **In-game settings & 9 languages**: open the settings screen with `/pingwheel config`, the **Open Settings** keybind, or **Options → Mods → Ping Wheel**.
+- **In-game settings & 9 languages**: open the settings screen with `/pingwheel config`, the **Open Settings** keybind, or **Options → Mods → Ping Wheel**. The settings screen uses Sunrise's standard sliders, checkboxes and cycle buttons.
 
 Requires the mod on both client and server for multiplayer pings.
 
