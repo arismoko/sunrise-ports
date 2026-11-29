@@ -412,7 +412,7 @@ pub struct DynButton {
 
 /// One widget to mount for the current layout.
 pub enum Mount {
-    Button(Box<Button>, Option<(DynKind, DynView)>),
+    Button(Box<Button>, Option<Box<(DynKind, DynView)>>),
     Widget(Box<dyn ScreenWidget>),
     Field(Box<TextField>),
 }
@@ -429,7 +429,8 @@ pub fn apply_layout(
             Mount::Button(button, view) => {
                 let id = ws.add_button(*button);
                 ids.push(id);
-                if let Some((kind, last)) = view {
+                if let Some(boxed) = view {
+                    let (kind, last) = *boxed;
                     dyns.push(DynButton { id, kind, last });
                 }
             }
@@ -471,7 +472,7 @@ fn dyn_button(
     if let Some(color) = view.color {
         button = button.label_text_color(color);
     }
-    Mount::Button(Box::new(button), Some((kind, view)))
+    Mount::Button(Box::new(button), Some(Box::new((kind, view))))
 }
 
 fn open_credits_link(shared: &SharedState, host: &mut dyn ClientHost) {

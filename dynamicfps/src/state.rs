@@ -510,8 +510,10 @@ mod tests {
 
     #[test]
     fn uncap_menu_lifts_the_limit_only_outside_a_world_while_active() {
-        let mut cfg = DynamicFpsConfig::default();
-        cfg.uncap_menu_frame_rate = true;
+        let mut cfg = DynamicFpsConfig {
+            uncap_menu_frame_rate: true,
+            ..Default::default()
+        };
         let mut menu = limit_input(60, PowerState::Focused);
         menu.in_world = false;
         assert_eq!(limit_for(&cfg, menu), NO_FRAME_RATE_LIMIT);
