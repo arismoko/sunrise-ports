@@ -40,6 +40,8 @@ struct Snapshot {
     regenerating: bool,
     poisoned: bool,
     withered: bool,
+    /// Fully frozen (`EntityRef::ticks_frozen` at least 140), which swaps in the frozen hearts.
+    frozen: bool,
     /// Whether the world is hardcore (`LevelRef::is_hardcore`), which swaps vanilla's hearts.
     hardcore: bool,
     /// The height of vanilla's right-hand status column as the current layer starts
@@ -68,6 +70,7 @@ fn read_snapshot(host: &dyn ClientHost) -> Option<Snapshot> {
         regenerating: effect("minecraft:regeneration"),
         poisoned: effect("minecraft:poison"),
         withered: effect("minecraft:wither"),
+        frozen: logic::fully_frozen(player.entity().ticks_frozen(host)),
         hardcore: host
             .level(host.dimension())
             .and_then(|level| level.is_hardcore(host))
@@ -287,7 +290,7 @@ fn paint_health(draw: &mut dyn DrawContext, cfg: &Config, snap: &Snapshot) {
         frame,
         absorption,
         regen_index: logic::regen_index(snap.regenerating, snap.tick, max_health),
-        base: logic::base_heart_style(snap.poisoned, snap.withered),
+        base: logic::base_heart_style(snap.poisoned, snap.withered, snap.frozen),
         inverse: cfg.health.inverse_coloring,
         colorize_first_row: cfg.health.colorize_first_row,
         hardcore: snap.hardcore,
@@ -498,6 +501,7 @@ mod tests {
             regenerating: false,
             poisoned: false,
             withered: false,
+            frozen: false,
             hardcore: false,
             status_right: Some(49),
             damage_cooldown: None,

@@ -7,3 +7,4 @@ A port of [Sooty Chimneys](https://github.com/mortuusars/sootychimneys) 1.3.5 by
 ## Differences from the original
 
 - The optional JEI and Create integrations aren't part of this port.
+- The wind's time of day comes from the synchronized clock through the sun's classic curve, because a client cannot read the sun-angle attribute (gap: sunrise-org/sunrise#5385).

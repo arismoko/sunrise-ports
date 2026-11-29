@@ -14,15 +14,15 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mod_api::{
-    AddDestroyEffectsEvent, Block, BlockEntityClientTickEvent, BlockEntityPart, BlockKey,
-    BlockMetadata, BlockPart, BlockProperties, BlockShapes, BlockState, BlockStateProperty,
-    BlocksEvent, BuildCreativeModeTabContentsEvent, ClientHost, ClientParticleAddEvent,
-    ConfigEvent, ConfigKind, ConfigSnapshot, ConfigSpec, CreativeTabPlacement,
-    CreativeTabVisibility, EquipmentSlot, Flow, Hand, Hooks, Host, HostBlockStates, HostSide,
-    InteractionResult, ItemKey, ItemStack, LegacyRandomSource, LevelHost, LevelRef,
-    LevelTickPostEvent, LevelWriteHost, LivingRef, NeighborChangedEvent, NoteInstrument,
-    OnPlaceEvent, ParticleKey, ParticleOptions, RandomSource, RandomTickEvent, RandomTicks,
-    Registrar, RegistrationContext, SoundPlay, SoundSource, StatType, TagKey, Text, UseItemOnEvent,
+    Block, BlockEntityClientTickEvent, BlockEntityPart, BlockKey, BlockMetadata, BlockPart,
+    BlockProperties, BlockShapes, BlockState, BlockStateProperty, BlocksEvent,
+    BuildCreativeModeTabContentsEvent, ClientHost, ClientParticleAddEvent, ConfigEvent, ConfigKind,
+    ConfigSnapshot, ConfigSpec, CreativeTabPlacement, CreativeTabVisibility, EquipmentSlot, Flow,
+    Hand, Hooks, Host, HostBlockStates, HostSide, InteractionResult, ItemKey, ItemStack,
+    LegacyRandomSource, LevelHost, LevelRef, LevelTickPostEvent, LevelWriteHost, LivingRef,
+    NeighborChangedEvent, NoteInstrument, OnPlaceEvent, ParticleKey, ParticleOptions,
+    PlayerDestroyedBlockEvent, RandomSource, RandomTickEvent, RandomTicks, Registrar,
+    RegistrationContext, SoundPlay, SoundSource, StatType, TagKey, Text, UseItemOnEvent,
     UseWithoutItemEvent,
 };
 use model::{
@@ -146,14 +146,22 @@ fn soot_cloud(level: &mut dyn LevelWriteHost, pos: [i32; 3]) {
     }
 }
 
-/// `spawnSootParticles` on a client: the same cloud, drawn locally. `bound` is the level
-/// random's `nextInt(12, 20)`, drawn again before every particle.
-fn soot_cloud_client(host: &mut dyn ClientHost, pos: [i32; 3], mut bound: impl FnMut() -> i32) {
-    let large_smoke = ParticleOptions::simple(keys().large_smoke);
+/// How many particles `spawnSootParticles`' loop draws: `bound` is `nextInt(12, 20)`, drawn
+/// again before every particle as the original's loop condition is.
+fn soot_puffs(mut bound: impl FnMut() -> i32) -> usize {
     let mut i = 0;
     while i < bound() {
-        host.add_particle(&large_smoke, soot_spot(pos), [0.0; 3]);
         i += 1;
+    }
+    i as usize
+}
+
+/// `spawnSootParticles` on a client: the same cloud, drawn locally. `bound` is a level
+/// random's `nextInt(12, 20)`.
+fn soot_cloud_client(host: &mut dyn ClientHost, pos: [i32; 3], bound: impl FnMut() -> i32) {
+    let large_smoke = ParticleOptions::simple(keys().large_smoke);
+    for _ in 0..soot_puffs(bound) {
+        host.add_particle(&large_smoke, soot_spot(pos), [0.0; 3]);
     }
 }
 
@@ -234,22 +242,6 @@ impl BlockPart for Chimney {
             level.set_block(pos, dirty, flags());
         }
         Flow::Cancel
-    }
-
-    /// `destroy`: a dirty chimney being broken puffs soot on the client. The game asks every
-    /// client that draws the break, not just the breaking one (sunrise-org/sunrise#5383);
-    /// the usual debris still follows.
-    fn add_destroy_effects(
-        &self,
-        host: &mut dyn ClientHost,
-        event: &mut AddDestroyEffectsEvent<'_>,
-    ) -> Flow {
-        if self.dirty {
-            let pos = [event.pos.x, event.pos.y, event.pos.z];
-            let random = &mut *event.random;
-            soot_cloud_client(host, pos, || random.next_int_range(12, 20));
-        }
-        Flow::Continue
     }
 
     /// `useWithoutItem`: an empty main hand opens or blocks the chimney.
@@ -661,6 +653,23 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    /// `ChimneyBlock.destroy`: a dirty chimney the local player breaks puffs soot on the
+    /// breaking client, as the original does (it draws nothing for another player's break). The
+    /// server hears the same hook and draws nothing; the usual debris is vanilla's.
+    fn player_destroyed_block(&self, host: HostSide<'_>, event: &mut PlayerDestroyedBlockEvent) {
+        let HostSide::Client(host) = host else {
+            return;
+        };
+        if keys()
+            .chimney(event.state.block())
+            .is_some_and(|(_, dirty)| dirty)
+        {
+            soot_cloud_client(host, event.pos, || {
+                lock(&CLIENT_RANDOM).next_int_range(12, 20)
+            });
+        }
+    }
+
     /// The chimneys go at the end of Functional Blocks, each clean one before its dirty one.
     fn build_creative_mode_tab_contents(
         &self,
@@ -676,6 +685,28 @@ impl Hooks for Mod {
                 ItemStack::of(*item),
                 CreativeTabVisibility::Both,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soot_puffs_follow_the_redrawn_bound() {
+        // The bound is read before each particle: 3 then 2 stops after two particles.
+        let mut bounds = [3, 2].into_iter();
+        assert_eq!(soot_puffs(|| bounds.next().unwrap_or(0)), 2);
+        assert_eq!(soot_puffs(|| 0), 0);
+    }
+
+    #[test]
+    fn a_broken_chimney_puffs_twelve_to_nineteen_particles() {
+        for seed in 0..200 {
+            let mut random = LegacyRandomSource::new(seed);
+            let puffs = soot_puffs(|| random.next_int_range(12, 20));
+            assert!((12..=19).contains(&puffs), "seed {seed} drew {puffs}");
         }
     }
 }
