@@ -24,6 +24,12 @@ pub const LEAVES_TAG: &str = "minecraft:leaves";
 static LEAVES: OnceLock<TagKey<BlockKey>> = OnceLock::new();
 /// Distance value vanilla sets on a leaf with no supporting log within range.
 pub const DECAY_DISTANCE: &str = "7";
+/// Whether the `index`th leaf taken in a tick sends the break particles and sound (level event
+/// 2001): only the first does, even when it is skipped.
+fn sends_break_effect(index: usize) -> bool {
+    index == 0
+}
+
 /// Maximum queued leaf positions processed per level per server tick.
 pub const MAX_BREAKS_PER_TICK: usize = 5;
 /// Persistent level attachment identifier holding pending decay targets.
@@ -161,13 +167,10 @@ fn break_decaying_leaf(
             .destroy_block(host, pos, true, None, None, false)
             .is_ok_and(|broke| broke.is_some());
     }
-    // The others: the loot alone, since the mod API can't run `Block.dropResources` without the
-    // break effect (sunrise-org/sunrise#5526): no block-drop listeners, no experience.
-    if let Ok(Some(drops)) = level.block_drops(host, pos, None, None) {
-        for stack in drops {
-            let _ = level.pop_resource(host, pos, stack);
-        }
-    }
+    // The others: `Block.dropResources` alone (loot, block-drop listeners, experience), with no
+    // level event 2001, then the removal and the game event, as the original's
+    // `destroyBlockWithOptionalSoundAndParticles` does.
+    let _ = level.drop_resources(host, pos, None, None, false);
     let destroyed = level.remove_block(host, pos, false);
     if destroyed {
         let _ = level.game_event(
@@ -288,7 +291,7 @@ impl Hooks for Mod {
             let Some(pos) = queue.pop_front() else {
                 break;
             };
-            break_decaying_leaf(host, level, pos, i == 0);
+            break_decaying_leaf(host, level, pos, sends_break_effect(i));
         }
 
         // Fold any transitions triggered during this tick's breaks so they persist on save.
@@ -429,6 +432,12 @@ mod tests {
 
         m.drop_dimension("minecraft:the_nether");
         assert!(m.take_staged("minecraft:the_nether").is_empty());
+    }
+
+    #[test]
+    fn only_first_leaf_of_a_tick_sends_break_effect() {
+        let sent: Vec<bool> = (0..MAX_BREAKS_PER_TICK).map(sends_break_effect).collect();
+        assert_eq!(sent, vec![true, false, false, false, false]);
     }
 
     #[test]
