@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 const COLOR_WHITE: u32 = 0xFFFF_FFFF;
 const COLOR_LABEL: u32 = 0xFF40_4040;
-const COLOR_YELLOW: u32 = 0xFFFF_FF55;
 const COLOR_COST_OK: u32 = 0xFF80_FF20;
 const COLOR_COST_BAD: u32 = 0xFFFF_6060;
 const COLOR_COST_BG: u32 = 0x4F00_0000;
@@ -718,7 +717,11 @@ mod tests {
 
     fn styled(code: char) -> TextStyle {
         let fc = lookup_code(code).expect("known formatting code");
-        guide_line(&fc, fc.name.to_owned()).children.remove(0).style
+        guide_line(&fc, fc.name.to_owned())
+            .children
+            .remove(0)
+            .style
+            .clone()
     }
 
     #[test]

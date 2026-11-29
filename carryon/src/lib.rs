@@ -46,16 +46,16 @@ use mod_api::{
     ActiveEffect, AddServerReloadListenersEvent, AttachmentCodec, AttachmentDescriptor,
     AttachmentKey, AttackEntityEvent, BlockPos, BlockUpdateFlags, BreakBlockEvent, CameraType,
     ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, CommandSource, Compound,
-    Direction, EntityInteractEvent, EntityRef, EntityRenderState, FileToIdConverter, Flow,
-    FrameModel, FrameModelPoseEdit, GameMode, GuiEntity, GuiEntityLook, GuiEntityView, Hand,
-    HitHost, Holder, Hooks, Host, HostBlockStates, HostSide, HudMode, HumanoidPart,
-    IPayloadContext, IPayloadHandler, Identifier, InteractionResult, ItemDisplayContext, ItemKey,
-    ItemStack, KeyRegistration, LeftClickBlockEvent, LivingDeathEvent, LivingIncomingDamageEvent,
-    LivingRef, LoopContext, MainHand, MobCategory, MouseScrollingEvent, PartPose, PayloadBytes,
-    PayloadHandleError, PayloadId, PlacementContext, PlacementSource, PlayerRef,
-    PlayerSwitchHotbarSlotPreEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
-    ReloadContext, RemovalReason, RenderGuiPostEvent, RenderHandEvent, RenderPlayerPostEvent,
-    RightClickBlockEvent, ServerHost, ServerTickEvent, ServerTickPhase, SoundSource, Tag, Text,
+    Direction, EntityInteractEvent, EntityRef, FileToIdConverter, Flow, GameMode, GuiEntity,
+    GuiEntityLook, GuiEntityView, Hand, HitHost, Holder, Hooks, Host, HostBlockStates, HostSide,
+    HudMode, HumanoidPart, IPayloadContext, IPayloadHandler, Identifier, InteractionResult,
+    ItemDisplayContext, ItemKey, ItemStack, KeyRegistration, LeftClickBlockEvent, LivingDeathEvent,
+    LivingIncomingDamageEvent, LivingModelPosedEvent, LivingRef, LoopContext, MainHand,
+    MobCategory, MouseScrollingEvent, PartPose, PayloadBytes, PayloadHandleError, PayloadId,
+    PlacementContext, PlacementSource, PlayerRef, PlayerSwitchHotbarSlotPreEvent,
+    RegisterCommandsEvent, Registrar, RegistrationContext, ReloadContext, RemovalReason,
+    RenderGuiPostEvent, RenderHandEvent, RenderPlayerPostEvent, RightClickBlockEvent, ServerHost,
+    ServerTickEvent, ServerTickPhase, SoundSource, Tag, Text,
 };
 
 use config::{Lists, Settings, permitted};
@@ -2056,22 +2056,20 @@ impl Hooks for Mod {
     fn living_model_posed(
         &self,
         _context: &dyn LoopContext,
-        entity: &EntityRenderState,
-        _layer: &str,
-        model: &mut dyn FrameModelPoseEdit,
+        event: &mut LivingModelPosedEvent<'_, '_>,
     ) {
-        if !lock(shown()).contains_key(&entity.id) {
+        if !lock(shown()).contains_key(&event.entity.id) {
             return;
         }
         for (arm, left) in [
             (HumanoidPart::RightArm, false),
             (HumanoidPart::LeftArm, true),
         ] {
-            let Some(part) = model.part(arm.model_name()) else {
+            let Some(part) = event.model.part(arm.model_name()) else {
                 continue;
             };
             let (index, pose) = (part.index, carried_arm(part.pose(), left));
-            model.set_pose(index, pose);
+            event.model.set_pose(index, pose);
         }
     }
 

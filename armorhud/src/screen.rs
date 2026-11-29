@@ -251,7 +251,7 @@ fn mount_row(
             widgets.add_widget(Box::new(StringWidget::new(layout.label(index), label)));
             let values = options
                 .iter()
-                .map(|key| Text::translate(key, vec![]))
+                .map(|key| Text::translate(*key, vec![]))
                 .collect();
             let mut cycle = CycleButton::new(layout.control(index), values);
             cycle.set_index(*chosen);
