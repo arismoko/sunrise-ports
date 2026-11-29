@@ -4,8 +4,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use mod_api::client::widgets::{Button, ScreenWidget, ScreenWidgets, TextField};
-use mod_api::{ClientHost, DrawContext, SettingKey, SettingValue, Text};
+use mod_api::client::widgets::{
+    Button, CycleButton, ScreenWidgets, StringWidget, TextField, WidgetTooltip,
+};
+use mod_api::{ClientHost, SettingKey, SettingValue, Text};
 
 use crate::config::{Keys, MOD_ID, MOVEMENT_KEYS, write_config_file};
 use crate::{Runtime, lock};
@@ -32,12 +34,7 @@ const FOOT: f32 = 58.0;
 const PAGER_H: f32 = 20.0;
 const PAGER_BUTTON_W: f32 = 60.0;
 
-const TEXT: u32 = 0xFFFF_FFFF;
 const MUTED: u32 = 0xFFA0_A0A0;
-const BORDER: u32 = 0xFF00_0000;
-const FILL: u32 = 0xFF3C_3C3C;
-const FILL_HOVER: u32 = 0xFF5A_5A5A;
-const FILL_SELECTED: u32 = 0xFF3A_6EA5;
 
 /// Which tab and page the screen shows; reset each time Config opens it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -127,97 +124,19 @@ fn on_off(host: &dyn ClientHost, on: bool) -> String {
     }
 }
 
-/// The text a row shows.
-fn describe(host: &dyn ClientHost, keys: &Keys, rt: &Runtime, row: &Row) -> String {
-    match row {
-        Row::Setting(key) => {
-            let Some(meta) = keys.meta.get(key) else {
-                return String::new();
-            };
-            let label = translate(host, &meta.label);
-            let value = match &meta.options {
-                Some(options) => {
-                    let index = host.setting_choice(*key).map_or(0, |index| index as usize);
-                    options
-                        .get(index)
-                        .map_or_else(String::new, |option| translate(host, option))
-                }
-                None => on_off(host, host.setting_bool(*key).unwrap_or(true)),
-            };
-            format!("{label}: {value}")
-        }
-        Row::Listed { movement, name } => {
-            let (label, map) = if *movement {
-                (
-                    "config.invmove.list.movement",
-                    &rt.file.unrecognized_movement,
-                )
-            } else {
-                (
-                    "config.invmove.list.background",
-                    &rt.file.unrecognized_background,
-                )
-            };
-            let on = map.get(name).copied().unwrap_or(true);
-            format!("{} {name}: {}", translate(host, label), on_off(host, on))
-        }
-        Row::Extra(name) => format!("{} {name}", translate(host, "config.invmove.list.remove")),
-    }
-}
-
-/// What pressing a row does; `backwards` (right click) cycles a choice the other way.
-fn activate(host: &mut dyn ClientHost, keys: &Keys, rt: &mut Runtime, row: &Row, backwards: bool) {
-    match row {
-        Row::Setting(key) => {
-            let options = keys
-                .meta
-                .get(key)
-                .and_then(|meta| meta.options.as_ref())
-                .map_or(0, Vec::len);
-            if options > 0 {
-                let current = host.setting_choice(*key).map_or(0, |index| index as usize);
-                let next = if backwards {
-                    (current + options - 1) % options
-                } else {
-                    (current + 1) % options
-                };
-                let _ = host.set_setting(*key, SettingValue::Choice(next));
-            } else {
-                let on = host.setting_bool(*key).unwrap_or(true);
-                let _ = host.set_setting(*key, SettingValue::Toggle(!on));
-            }
-        }
-        Row::Listed { movement, name } => {
-            let map = if *movement {
-                &mut rt.file.unrecognized_movement
-            } else {
-                &mut rt.file.unrecognized_background
-            };
-            if let Some(on) = map.get_mut(name) {
-                *on = !*on;
-                rt.file_dirty = true;
-            }
-        }
-        Row::Extra(name) => {
-            rt.file.extra_keys.retain(|key| key != name);
-            rt.file_dirty = true;
-        }
-    }
-}
-
 /// Adds a vanilla key mapping the player typed to the extra keys.
-fn add_extra_key(shared: &Mutex<Runtime>, host: &mut dyn ClientHost, text: &str) {
+fn add_extra_key(shared: &Mutex<Runtime>, host: &mut dyn ClientHost, text: &str) -> bool {
     let name = text.trim();
     if name.is_empty()
         || host.vanilla_key_mapping(name).is_err()
         || MOVEMENT_KEYS.iter().any(|(mapping, _)| *mapping == name)
     {
-        return;
+        return false;
     }
     let write = {
         let mut rt = lock(shared);
         if rt.file.extra_keys.iter().any(|key| key == name) {
-            return;
+            return false;
         }
         rt.file.extra_keys.push(name.to_owned());
         rt.file_dirty = true;
@@ -226,6 +145,7 @@ fn add_extra_key(shared: &Mutex<Runtime>, host: &mut dyn ClientHost, text: &str)
     if let Some(text) = write {
         write_config_file(host, &text);
     }
+    true
 }
 
 /// Where everything sits for a window size, in GUI pixels.
@@ -290,268 +210,282 @@ impl Layout {
             PAGER_H,
         ]
     }
-
-    /// Everything above the footer, which holds the mounted field and button.
-    fn panel_bounds(&self) -> [f32; 4] {
-        [0.0, 0.0, self.size[0], self.size[1] - FOOT]
-    }
 }
 
-fn hit(rect: [f32; 4], point: [f32; 2]) -> bool {
-    point[0] >= rect[0]
-        && point[0] < rect[0] + rect[2]
-        && point[1] >= rect[1]
-        && point[1] < rect[1] + rect[3]
-}
-
-/// Shortens `text` until it fits `max_width`.
-fn fit(draw: &dyn DrawContext, text: &str, max_width: f32) -> String {
-    let mut text = text.to_owned();
-    if draw.text_width(&text) <= max_width {
-        return text;
-    }
-    while text.pop().is_some() {
-        let shown = format!("{text}..");
-        if draw.text_width(&shown) <= max_width {
-            return shown;
-        }
-    }
-    text
-}
-
-fn draw_button(
-    draw: &mut dyn DrawContext,
-    rect: [f32; 4],
-    label: &str,
-    hovered: bool,
-    selected: bool,
-) {
-    let fill = if selected {
-        FILL_SELECTED
-    } else if hovered {
-        FILL_HOVER
-    } else {
-        FILL
-    };
-    draw.fill(rect, BORDER);
-    draw.fill(
-        [rect[0] + 1.0, rect[1] + 1.0, rect[2] - 2.0, rect[3] - 2.0],
-        fill,
-    );
-    let label = fit(draw, label, rect[2] - 6.0);
-    let width = draw.text_width(&label);
-    draw.text(
-        &label,
-        [
-            (rect[0] + (rect[2] - width) / 2.0).floor(),
-            (rect[1] + (rect[3] - 8.0) / 2.0).floor(),
-        ],
-        TEXT,
-        true,
-    );
-}
-
-/// The tabs, rows and pager, drawn and hit-tested as one widget since which rows exist changes
-/// with the tab and page.
-struct Panel {
+/// What the screen's widgets need to rebuild themselves from a press.
+#[derive(Clone)]
+struct Ctx {
     shared: Arc<Mutex<Runtime>>,
     keys: Arc<Keys>,
-    layout: Layout,
+    size: [f32; 2],
 }
 
-impl ScreenWidget for Panel {
-    fn bounds(&self) -> [f32; 4] {
-        self.layout.panel_bounds()
+/// One mounted widget, built while the host is only read so it can then be mounted through the
+/// host's live widgets.
+enum Built {
+    Button(Button),
+    Cycle(CycleButton),
+    Label(StringWidget),
+    Field(TextField),
+}
+
+fn add_all(widgets: &mut dyn ScreenWidgets, built: Vec<Built>) {
+    for item in built {
+        match item {
+            Built::Button(button) => widgets.add_button(button),
+            Built::Cycle(cycle) => widgets.add_widget(Box::new(cycle)),
+            Built::Label(label) => widgets.add_widget(Box::new(label)),
+            Built::Field(field) => widgets.add_text_field(field),
+        };
     }
+}
 
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        mouse: [f32; 2],
-        _hovered: bool,
-        _focused: bool,
-        _partial_tick: f32,
-    ) {
-        self.layout = Layout::of(draw.size());
-        let layout = self.layout;
-        let rt = lock(&self.shared);
-        let ui = rt.ui;
-
-        let title = translate(host, "config.invmove.screen.title");
-        let title_width = draw.text_width(&title);
-        draw.text(
-            &title,
-            [(layout.size[0] - title_width) / 2.0, 10.0],
-            TEXT,
-            true,
-        );
-
-        for (index, key) in TABS.iter().enumerate() {
-            let rect = layout.tab_rect(index);
-            draw_button(
-                draw,
-                rect,
-                &translate(host, key),
-                hit(rect, mouse),
-                index == ui.tab,
-            );
-        }
-
-        let rows = rows_of(ui.tab, &rt, &self.keys);
-        let pages = page_count(rows.len(), layout.per_page);
-        let page = ui.page.min(pages - 1);
-        let mut tooltip = None;
-        for (slot, row) in rows
-            .iter()
-            .skip(page * layout.per_page)
-            .take(layout.per_page)
-            .enumerate()
-        {
-            let rect = layout.row_rect(slot);
-            let hovered = hit(rect, mouse);
-            draw_button(
-                draw,
-                rect,
-                &describe(host, &self.keys, &rt, row),
-                hovered,
-                false,
-            );
-            if hovered && let Row::Setting(key) = row {
-                tooltip = self
-                    .keys
-                    .meta
-                    .get(key)
-                    .and_then(|meta| meta.tooltip.clone());
-            }
-        }
-        if rows.is_empty() {
-            let note = fit(
-                draw,
-                &translate(host, "config.invmove.list.empty"),
-                layout.content_w,
-            );
-            draw.text(&note, [layout.content_x, TOP + 6.0], MUTED, false);
-        }
-        if pages > 1 {
-            for (rect, key) in [
-                (layout.prev_rect(), "config.invmove.page.previous"),
-                (layout.next_rect(), "config.invmove.page.next"),
-            ] {
-                draw_button(draw, rect, &translate(host, key), hit(rect, mouse), false);
-            }
-            let label = format!("{}/{}", page + 1, pages);
-            let width = draw.text_width(&label);
-            draw.text(
-                &label,
-                [
-                    (layout.content_x + (layout.content_w - width) / 2.0).floor(),
-                    layout.pager_y() + 6.0,
-                ],
-                MUTED,
-                false,
-            );
-        }
-        if let Some(tooltip) = tooltip {
-            let _ = draw.gui_tooltip(&[Text::translate(tooltip, vec![])], mouse);
-        }
+/// Rebuilds every widget from the current tab and page, from a press callback.
+fn rebuild(host: &mut dyn ClientHost, ctx: &Ctx) {
+    let built = build(&*host, ctx);
+    if let Some(widgets) = host.screen_widgets() {
+        widgets.clear();
+        add_all(widgets, built);
     }
+}
 
-    fn mouse_clicked(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-        _double_click: bool,
-    ) -> bool {
-        if button != 0 && button != 1 {
-            return false;
-        }
-        let layout = self.layout;
-        let write = {
-            let mut rt = lock(&self.shared);
-            if let Some(tab) = (0..TABS.len()).find(|tab| hit(layout.tab_rect(*tab), mouse)) {
-                rt.ui = Ui { tab, page: 0 };
-                return true;
-            }
-            let rows = rows_of(rt.ui.tab, &rt, &self.keys);
-            let pages = page_count(rows.len(), layout.per_page);
-            let page = rt.ui.page.min(pages - 1);
-            if pages > 1 {
-                if hit(layout.prev_rect(), mouse) {
-                    rt.ui.page = page.saturating_sub(1);
-                    return true;
-                }
-                if hit(layout.next_rect(), mouse) {
-                    rt.ui.page = (page + 1).min(pages - 1);
-                    return true;
-                }
-            }
-            let Some(row) = (0..layout.per_page)
-                .find(|slot| hit(layout.row_rect(*slot), mouse))
-                .and_then(|slot| rows.get(page * layout.per_page + slot))
-            else {
-                return false;
+/// Writes the config file when a change marked it dirty.
+fn flush(host: &mut dyn ClientHost, shared: &Mutex<Runtime>) {
+    let write = lock(shared).take_file_write();
+    if let Some(text) = write {
+        write_config_file(host, &text);
+    }
+}
+
+/// A two-value button (On first) over `label`.
+fn on_off_cycle(host: &dyn ClientHost, rect: [f32; 4], label: &str, on: bool) -> CycleButton {
+    let values = [true, false]
+        .into_iter()
+        .map(|value| Text::literal(format!("{label}: {}", on_off(host, value))))
+        .collect();
+    let mut cycle = CycleButton::new(rect, values);
+    cycle.set_index(if on { 0 } else { 1 });
+    cycle
+}
+
+fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Built {
+    match row {
+        Row::Setting(key) => {
+            let key = *key;
+            let Some(meta) = ctx.keys.meta.get(&key) else {
+                return Built::Label(StringWidget::new(rect, Text::literal("")));
             };
-            activate(host, &self.keys, &mut rt, row, button == 1);
-            rt.take_file_write()
-        };
-        if let Some(text) = write {
-            write_config_file(host, &text);
+            let label = translate(host, &meta.label);
+            let mut cycle = match &meta.options {
+                Some(options) if !options.is_empty() => {
+                    let values = options
+                        .iter()
+                        .map(|option| {
+                            Text::literal(format!("{label}: {}", translate(host, option)))
+                        })
+                        .collect();
+                    let mut cycle = CycleButton::new(rect, values);
+                    cycle.set_index(host.setting_choice(key).map_or(0, |index| index as usize));
+                    cycle.on_change(move |index, host| {
+                        let _ = host.set_setting(key, SettingValue::Choice(index));
+                    })
+                }
+                _ => on_off_cycle(host, rect, &label, host.setting_bool(key).unwrap_or(true))
+                    .on_change(move |index, host| {
+                        let _ = host.set_setting(key, SettingValue::Toggle(index == 0));
+                    }),
+            };
+            if let Some(tooltip) = &meta.tooltip {
+                cycle = cycle.tooltip(WidgetTooltip::new(Text::translate(tooltip.clone(), vec![])));
+            }
+            Built::Cycle(cycle)
         }
-        true
+        Row::Listed { movement, name } => {
+            let movement = *movement;
+            let (label, on) = {
+                let rt = lock(&ctx.shared);
+                let (label, map) = if movement {
+                    (
+                        "config.invmove.list.movement",
+                        &rt.file.unrecognized_movement,
+                    )
+                } else {
+                    (
+                        "config.invmove.list.background",
+                        &rt.file.unrecognized_background,
+                    )
+                };
+                (label, map.get(name).copied().unwrap_or(true))
+            };
+            let text = format!("{} {name}", translate(host, label));
+            let shared = Arc::clone(&ctx.shared);
+            let name = name.clone();
+            Built::Cycle(
+                on_off_cycle(host, rect, &text, on).on_change(move |index, host| {
+                    {
+                        let mut rt = lock(&shared);
+                        let map = if movement {
+                            &mut rt.file.unrecognized_movement
+                        } else {
+                            &mut rt.file.unrecognized_background
+                        };
+                        if let Some(value) = map.get_mut(&name) {
+                            *value = index == 0;
+                            rt.file_dirty = true;
+                        }
+                    }
+                    flush(host, &shared);
+                }),
+            )
+        }
+        Row::Extra(name) => {
+            let text = format!("{} {name}", translate(host, "config.invmove.list.remove"));
+            let ctx = ctx.clone();
+            let name = name.clone();
+            Built::Button(Button::new(
+                rect,
+                Text::literal(text),
+                move |_state, host| {
+                    {
+                        let mut rt = lock(&ctx.shared);
+                        rt.file.extra_keys.retain(|key| key != &name);
+                        rt.file_dirty = true;
+                    }
+                    flush(host, &ctx.shared);
+                    rebuild(host, &ctx);
+                },
+            ))
+        }
+    }
+}
+
+/// Every widget for the current tab and page.
+fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
+    let layout = Layout::of(ctx.size);
+    let size = ctx.size;
+    let (ui, rows) = {
+        let rt = lock(&ctx.shared);
+        (rt.ui, rows_of(rt.ui.tab, &rt, &ctx.keys))
+    };
+    let pages = page_count(rows.len(), layout.per_page);
+    let page = ui.page.min(pages - 1);
+    let mut built = Vec::new();
+
+    built.push(Built::Label(
+        StringWidget::new(
+            [0.0, 10.0, size[0], 10.0],
+            Text::translate("config.invmove.screen.title", vec![]),
+        )
+        .centered(true),
+    ));
+
+    for (index, key) in TABS.iter().enumerate() {
+        let ctx = ctx.clone();
+        built.push(Built::Button(
+            Button::new(
+                layout.tab_rect(index),
+                Text::translate(*key, vec![]),
+                move |_state, host| {
+                    lock(&ctx.shared).ui = Ui {
+                        tab: index,
+                        page: 0,
+                    };
+                    rebuild(host, &ctx);
+                },
+            )
+            .active(index != ui.tab),
+        ));
     }
 
-    fn mouse_scrolled(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        scroll: [f64; 2],
-        _modifiers: u32,
-    ) -> bool {
-        let layout = self.layout;
-        if mouse[0] < layout.content_x || scroll[1] == 0.0 {
-            return false;
-        }
-        let mut rt = lock(&self.shared);
-        let rows = rows_of(rt.ui.tab, &rt, &self.keys);
-        let pages = page_count(rows.len(), layout.per_page);
-        let page = rt.ui.page.min(pages - 1);
-        rt.ui.page = if scroll[1] > 0.0 {
-            page.saturating_sub(1)
-        } else {
-            (page + 1).min(pages - 1)
-        };
-        true
+    for (slot, row) in rows
+        .iter()
+        .skip(page * layout.per_page)
+        .take(layout.per_page)
+        .enumerate()
+    {
+        built.push(row_widget(host, ctx, layout.row_rect(slot), row));
     }
+    if rows.is_empty() {
+        built.push(Built::Label(
+            StringWidget::new(
+                [layout.content_x, TOP + 6.0, layout.content_w, 10.0],
+                Text::translate("config.invmove.list.empty", vec![]),
+            )
+            .color(MUTED),
+        ));
+    }
+    if pages > 1 {
+        for (rect, key, next) in [
+            (layout.prev_rect(), "config.invmove.page.previous", false),
+            (layout.next_rect(), "config.invmove.page.next", true),
+        ] {
+            let ctx = ctx.clone();
+            built.push(Built::Button(Button::new(
+                rect,
+                Text::translate(key, vec![]),
+                move |_state, host| {
+                    {
+                        let mut rt = lock(&ctx.shared);
+                        rt.ui.page = if next {
+                            (page + 1).min(pages - 1)
+                        } else {
+                            page.saturating_sub(1)
+                        };
+                    }
+                    rebuild(host, &ctx);
+                },
+            )));
+        }
+        built.push(Built::Label(
+            StringWidget::new(
+                [
+                    layout.content_x + PAGER_BUTTON_W,
+                    layout.pager_y() + 6.0,
+                    layout.content_w - 2.0 * PAGER_BUTTON_W,
+                    10.0,
+                ],
+                Text::literal(format!("{}/{}", page + 1, pages)),
+            )
+            .color(MUTED)
+            .centered(true),
+        ));
+    }
+
+    let middle = (size[0] / 2.0 - 100.0).floor();
+    let field_ctx = ctx.clone();
+    built.push(Built::Field(
+        TextField::new([middle, size[1] - 52.0, 200.0, 20.0], 64)
+            .hint(Text::translate("config.invmove.extra_key.hint", vec![]))
+            .on_submit(move |text, host| {
+                if add_extra_key(&field_ctx.shared, host, text)
+                    && lock(&field_ctx.shared).ui.tab == TAB_KEYS
+                {
+                    rebuild(host, &field_ctx);
+                }
+            }),
+    ));
+    built.push(Built::Button(Button::new(
+        [middle, size[1] - 28.0, 200.0, 20.0],
+        Text::translate("gui.done", vec![]),
+        |_state, host| host.mod_screen_close(MOD_ID),
+    )));
+    built
 }
 
 /// Mounts the screen's widgets during `screen_init_post`; `rect` is the screen's own, the window.
 pub fn mount(
+    host: &dyn ClientHost,
     widgets: &mut dyn ScreenWidgets,
     rect: [f32; 4],
     shared: &Arc<Mutex<Runtime>>,
     keys: &Arc<Keys>,
 ) {
-    let size = [rect[2], rect[3]];
-    let middle = (size[0] / 2.0 - 100.0).floor();
-    widgets.add_widget(Box::new(Panel {
+    let ctx = Ctx {
         shared: Arc::clone(shared),
         keys: Arc::clone(keys),
-        layout: Layout::of(size),
-    }));
-    let extra = Arc::clone(shared);
-    widgets.add_text_field(
-        TextField::new([middle, size[1] - 52.0, 200.0, 20.0], 64)
-            .hint(Text::translate("config.invmove.extra_key.hint", vec![]))
-            .on_submit(move |text, host| add_extra_key(&extra, host, text)),
-    );
-    widgets.add_button(Button::new(
-        [middle, size[1] - 28.0, 200.0, 20.0],
-        Text::translate("gui.done", vec![]),
-        |_state, host| host.mod_screen_close(MOD_ID),
-    ));
+        size: [rect[2], rect[3]],
+    };
+    add_all(widgets, build(host, &ctx));
 }
 
 #[cfg(test)]
@@ -583,11 +517,20 @@ mod tests {
     }
 
     #[test]
-    fn hits_include_the_top_left_edge_only() {
-        let rect = [10.0, 10.0, 20.0, 20.0];
-        assert!(hit(rect, [10.0, 10.0]));
-        assert!(hit(rect, [29.9, 29.9]));
-        assert!(!hit(rect, [30.0, 15.0]));
-        assert!(!hit(rect, [9.9, 15.0]));
+    fn the_pager_buttons_stay_inside_the_content_column() {
+        let layout = Layout::of([480.0, 270.0]);
+        let (prev, next) = (layout.prev_rect(), layout.next_rect());
+        assert!(prev[0] >= layout.content_x);
+        assert!(next[0] + next[2] <= layout.content_x + layout.content_w + 0.001);
+        assert!(prev[0] + prev[2] <= next[0]);
+    }
+
+    #[test]
+    fn the_tabs_sit_left_of_the_rows() {
+        let layout = Layout::of([480.0, 270.0]);
+        for index in 0..TABS.len() {
+            let tab = layout.tab_rect(index);
+            assert!(tab[0] + tab[2] <= layout.content_x);
+        }
     }
 }

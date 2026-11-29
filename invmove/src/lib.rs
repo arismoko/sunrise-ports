@@ -19,10 +19,9 @@ use crate::screen::{Ui, mount};
 use mod_api::{
     ClientHost, ClientTickPreEvent, ConfigEvent, ConfigSnapshot, Flow, Hooks, KeyConflictContext,
     KeyRegistration, MenuBackgroundEvent, ModKeyMappingRef, MovementInputUpdateEvent, Registrar,
-    RegistrationContext, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenInitPostEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenRegionKind,
-    ScreenRenderPostEvent, ScreenTransparentBackgroundEvent, ScreenView, SettingValue,
-    VanillaKeyMappingRef,
+    RegistrationContext, ScreenClosingEvent, ScreenInitPostEvent, ScreenKeyPressedPreEvent,
+    ScreenRegionKind, ScreenRenderPostEvent, ScreenTransparentBackgroundEvent, ScreenView,
+    SettingValue, VanillaKeyMappingRef,
 };
 
 /// Posted on the client for each screen InvMove has decided about, so another mod can allow or
@@ -89,11 +88,6 @@ impl Screen {
         }
         classify(&self.id, self.menu.as_deref(), self.mod_screen.as_deref())
     }
-
-    /// What a text box typed into is remembered by.
-    fn typing_key(&self) -> String {
-        format!("{}|{}", self.id, self.menu.as_deref().unwrap_or(""))
-    }
 }
 
 #[derive(Default)]
@@ -101,8 +95,6 @@ struct Runtime {
     /// The last screen the screen hooks reported (menu and mod owner are not otherwise readable).
     tracked: Option<Screen>,
     recipe_book_visible: bool,
-    /// The screen a text box last took typed characters in; a mouse press clears it.
-    typing_in: Option<String>,
     sneak: SneakState,
     sprint_latched: bool,
     sprint_prev_down: bool,
@@ -213,10 +205,9 @@ impl Runtime {
         if !opts.recipe_book && self.recipe_book_visible {
             return false;
         }
-        if opts.text_field_disables
-            && opts.recipe_book
-            && self.typing_in.as_deref() == Some(screen.typing_key().as_str())
-        {
+        // `Screen.isInputCaptured`: a focused text box (or input-capturing widget) has the
+        // keyboard, so movement keys are text.
+        if opts.text_field_disables && host.is_input_captured() {
             return false;
         }
         match screen.class() {
@@ -291,6 +282,29 @@ fn write_file(host: &dyn ClientHost, text: Option<String>) {
     if let Some(text) = text {
         config::write_config_file(host, &text);
     }
+}
+
+/// Whether the focused widget is an active, visible screen child (a button): the focus rectangle
+/// (`ClientHost::screen_focus`) names a child of `ClientHost::screen_widgets` that takes input.
+/// A slider editing with the arrow keys or a text box is not a button press target.
+fn focused_button(host: &mut dyn ClientHost) -> bool {
+    let Some(focus) = host.screen_focus() else {
+        return false;
+    };
+    if focus.slider_editing || host.is_input_captured() {
+        return false;
+    }
+    let Some(widgets) = host.screen_widgets() else {
+        return false;
+    };
+    widgets.children().iter().any(|child| {
+        child.is_active()
+            && child
+                .rect
+                .iter()
+                .zip(focus.rect)
+                .all(|(a, b)| (a - b).abs() < 0.5)
+    })
 }
 
 fn lock(runtime: &Mutex<Runtime>) -> MutexGuard<'_, Runtime> {
@@ -377,7 +391,6 @@ impl Hooks for InvMove {
             let Some(screen) = rt.current_screen(host) else {
                 // Nothing open: the game's own keys stand; remember what screens maintain.
                 rt.tracked = None;
-                rt.typing_in = None;
                 rt.recipe_book_visible = false;
                 rt.sneak.was_sneaking = input.key_presses.sneak;
                 rt.sneak.latched = input.key_presses.sneak;
@@ -525,7 +538,7 @@ impl Hooks for InvMove {
         if event.screen.mod_screen == Some(MOD_ID)
             && let Some(keys) = self.keys()
         {
-            mount(event.widgets, event.screen.rect, &self.runtime, &keys);
+            mount(host, event.widgets, event.screen.rect, &self.runtime, &keys);
         }
     }
 
@@ -548,39 +561,16 @@ impl Hooks for InvMove {
         }
         let mut rt = self.lock();
         rt.tracked = None;
-        rt.typing_in = None;
         rt.recipe_book_visible = false;
     }
 
-    /// A text box took a typed character: it has the keyboard, so movement keys are text.
-    fn screen_char_typed_pre(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ScreenCharTypedPreEvent<'_>,
-    ) -> Flow {
-        if host.on(MOD_ID) && event.field.is_some() {
-            self.lock().typing_in = Some(Screen::of(event.screen).typing_key());
-        }
-        Flow::Continue
-    }
-
-    /// A click may move the focus off the text box.
-    fn screen_mouse_button_pressed_pre(
-        &self,
-        host: &dyn ClientHost,
-        _event: &mut ScreenMouseButtonPressedPreEvent<'_>,
-    ) -> Flow {
-        if host.on(MOD_ID) {
-            self.lock().typing_in = None;
-        }
-        Flow::Continue
-    }
-
     /// `ButtonJumpKeyFixMixin`: a jump key bound to space or Enter must not also click the
-    /// focused button while the player can jump in the screen.
+    /// focused button while the player can jump in the screen. Only a focused, active button
+    /// loses the key: a focused list, text box or slider (and a screen with nothing focused)
+    /// still gets it.
     fn screen_key_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         if !host.on(MOD_ID) || !is_selection_key(event.key) {
@@ -596,6 +586,10 @@ impl Hooks for InvMove {
         if event.screen.menu == Some("minecraft:merchant") {
             return Flow::Continue;
         }
+        if !focused_button(host) {
+            return Flow::Continue;
+        }
+        let host: &dyn ClientHost = &*host;
         let cancel;
         let write;
         {
