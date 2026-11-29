@@ -18,6 +18,8 @@ The screen opens to the last tab you used and switches tabs by clicking the left
 - **Equipment** (when the server has Armor Statues): Full 42-slot equipment screen (head, chest, legs, feet, mainhand, offhand, plus player inventory and hotbar) with live stand preview, vanilla empty-slot icons, disabled-slot overlays, Binding Curse protection in survival, relaxed shift-click routing, non-equippable item placement on the head slot, and automatic Show Arms activation when placing an item in either hand.
 - **Client-only mode & Vanilla Tweaks tab** (on vanilla servers without Armor Statues): Both network channels are declared optional. When the server does not negotiate `armorstatues:edit`, opening an armor stand opens a client-only screen that queues `/data merge` and `/attribute` commands through chat (5-tick delay), or `/trigger as_trigger set N` commands when the **Use Vanilla Tweaks Triggers** setting is enabled (configurable **Client Command Delay**, default 20 ticks) along with the **Vanilla Tweaks** tab (Check Target, Lock, Unlock, Align Tool As Tool Rack, Swap Mainhand & Offhand, Swap Mainhand & Helmet).
 
+The screen is built from Sunrise's standard screen widgets (buttons, sliders, checkboxes, the name text field and labels); only the tab bar, the 2D pose pads and the pose preset cards are custom. The `?` credits button on Poses, Alignments, and Vanilla Tweaks opens a confirmation prompt for `https://vanillatweaks.net/` and returns to the screen.
+
 ## Server compatibility
 
 - **With Armor Statues on both client and server**: Full 6-tab experience including the 42-slot Equipment screen and instant typed network sync.
@@ -26,7 +28,6 @@ The screen opens to the last tab you used and switches tabs by clicking the left
 
 ## Differences from the original
 
-- **Vanilla Tweaks credits link**: Clicking the `?` credits button on Poses, Alignments, and Vanilla Tweaks plays the click sound and shows the credits tooltip, but does not open a confirmation dialog to `https://vanillatweaks.net/` (gap: sunrise-org/sunrise#5483).
 - **Stand previews**: the screen shows the armor stand item where the original shows a live, posed stand, because the mod API can't yet draw an armor stand in a screen (gap: sunrise-org/sunrise#5538).
 - **Vanilla sprites**: Original Statue Menus GUI textures are All Rights Reserved; the screen is drawn with vanilla GUI sprites and widgets.
 

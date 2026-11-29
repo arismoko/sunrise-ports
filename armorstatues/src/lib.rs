@@ -16,8 +16,8 @@ use mod_api::{
     ClientHost, ClientTickPostEvent, EntityInteractEvent, Flow, Hooks, HostSide, InteractionResult,
     ItemTooltipEvent, PayloadId, Registrar, RegistrationContext, ScreenClosingEvent,
     ScreenInitPostEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderBackgroundEvent, ScreenRenderPostEvent, ServerHost,
-    ServerTickEvent, SettingKey, SettingSpec,
+    ScreenMouseScrolledPreEvent, ScreenRenderBackgroundEvent, ServerHost, ServerTickEvent,
+    SettingKey, SettingSpec,
 };
 
 use crate::commands::DEFAULT_VT_DELAY_TICKS;
@@ -93,7 +93,7 @@ impl Hooks for Mod {
 
     fn screen_key_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         client::on_screen_key_pressed_pre(host, event)
@@ -101,7 +101,7 @@ impl Hooks for Mod {
 
     fn screen_mouse_scrolled_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         client::on_screen_mouse_scrolled_pre(host, event)
@@ -109,7 +109,7 @@ impl Hooks for Mod {
 
     fn screen_mouse_button_released_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
         client::on_screen_mouse_button_released_pre(host, event)
@@ -129,10 +129,6 @@ impl Hooks for Mod {
         event: &mut ScreenRenderBackgroundEvent<'_>,
     ) {
         client::on_screen_render_background(host, event);
-    }
-
-    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        client::on_screen_render_post(host, event);
     }
 
     fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
