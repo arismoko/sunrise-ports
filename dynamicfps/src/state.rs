@@ -458,7 +458,6 @@ mod tests {
         assert_eq!(resolve_power_state(inp), PowerState::Invisible);
     }
 
-    #[test]
     fn limit_input(original: i32, state: PowerState) -> LimitInput {
         LimitInput {
             original,

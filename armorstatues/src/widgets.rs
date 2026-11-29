@@ -412,9 +412,9 @@ pub struct DynButton {
 
 /// One widget to mount for the current layout.
 pub enum Mount {
-    Button(Button, Option<(DynKind, DynView)>),
+    Button(Box<Button>, Option<(DynKind, DynView)>),
     Widget(Box<dyn ScreenWidget>),
-    Field(TextField),
+    Field(Box<TextField>),
 }
 
 /// Mounts `items`, returning the ids to remove on the next layout and the dynamic buttons.
@@ -427,14 +427,14 @@ pub fn apply_layout(
     for item in items {
         match item {
             Mount::Button(button, view) => {
-                let id = ws.add_button(button);
+                let id = ws.add_button(*button);
                 ids.push(id);
                 if let Some((kind, last)) = view {
                     dyns.push(DynButton { id, kind, last });
                 }
             }
             Mount::Widget(widget) => ids.push(ws.add_widget(widget)),
-            Mount::Field(field) => ids.push(ws.add_text_field(field)),
+            Mount::Field(field) => ids.push(ws.add_text_field(*field)),
         }
     }
     (ids, dyns)
@@ -454,7 +454,7 @@ fn static_button(
     if let Some(key) = tooltip {
         button = button.tooltip(tip(key));
     }
-    Mount::Button(button, None)
+    Mount::Button(Box::new(button), None)
 }
 
 fn dyn_button(
@@ -471,7 +471,7 @@ fn dyn_button(
     if let Some(color) = view.color {
         button = button.label_text_color(color);
     }
-    Mount::Button(button, Some((kind, view)))
+    Mount::Button(Box::new(button), Some((kind, view)))
 }
 
 fn open_credits_link(shared: &SharedState, host: &mut dyn ClientHost) {
@@ -660,7 +660,7 @@ pub fn build_layout(host: &dyn ClientHost, shared: &SharedState, key: LayoutKey)
         }
         Tab::Style => {
             let (sh_change, sh_submit) = (Arc::clone(shared), Arc::clone(shared));
-            out.push(Mount::Field(
+            out.push(Mount::Field(Box::new(
                 TextField::new([o[0] + 14.0, o[1] + 30.0, 76.0, 12.0], MAX_NAME_LEN)
                     .value(name)
                     .hint(tr_text("screen.statuemenus.style.hint"))
@@ -675,7 +675,7 @@ pub fn build_layout(host: &dyn ClientHost, shared: &SharedState, key: LayoutKey)
                         s.name_dirty_ticks = 0;
                         flush_dirty(host, &mut s);
                     }),
-            ));
+            )));
             for (i, &option) in StyleOption::STYLE_TAB.iter().enumerate() {
                 if option.creative_only() && !stand.creative {
                     continue;
@@ -847,7 +847,7 @@ fn build_position(
                     send_edit(host, &mut s, &EditMessage::Scale(DEFAULT_SCALE));
                     set_confirm(&mut s, CONFIRM_SCALE_RESET, CONFIRM_IMG_TICKS);
                 } else {
-                    toggle(&mut *s);
+                    toggle(&mut s);
                 }
             },
         ));
@@ -905,11 +905,11 @@ fn build_position(
             continue;
         }
         let ry = position_row_y(o, row);
-        out.push(Mount::Field(
+        out.push(Mount::Field(Box::new(
             TextField::new([o[0] + 85.0, ry, 66.0, 22.0], 16)
                 .value(format_four_decimals(round_sixteenth(stand.pos[axis])))
                 .editable(false),
-        ));
+        )));
         for up in [true, false] {
             let sh = Arc::clone(shared);
             let px = (MOVE_INCREMENTS[get_move_increment_index()] * 16.0).round() as i32;
@@ -942,7 +942,7 @@ fn build_position(
                 },
             )
             .tooltip(WidgetTooltip::new(tooltip));
-            out.push(Mount::Button(button, None));
+            out.push(Mount::Button(Box::new(button), None));
         }
     }
 
@@ -952,13 +952,13 @@ fn build_position(
         }
         let (sh, rect, toggle) = focus_button(row);
         let mut button = Button::new(rect, Text::literal("O"), move |_, _| {
-            toggle(&mut *lock(&sh));
+            toggle(&mut lock(&sh));
         })
         .tooltip(tip("screen.statuemenus.position.focus"));
         if focus == Some(row) {
             button = button.label_text_color(CYAN);
         }
-        out.push(Mount::Button(button, None));
+        out.push(Mount::Button(Box::new(button), None));
     }
 }
 

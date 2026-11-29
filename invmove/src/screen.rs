@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use mod_api::client::widgets::{
-    Button, CycleButton, ScreenWidgets, StringWidget, TextField, WidgetTooltip,
+    Button, CycleButton, ScreenWidget, ScreenWidgets, StringWidget, TextField, WidgetTooltip,
 };
 use mod_api::{ClientHost, SettingKey, SettingValue, Text};
 
@@ -223,19 +223,17 @@ struct Ctx {
 /// One mounted widget, built while the host is only read so it can then be mounted through the
 /// host's live widgets.
 enum Built {
-    Button(Button),
-    Cycle(CycleButton),
-    Label(StringWidget),
-    Field(TextField),
+    Button(Box<Button>),
+    Widget(Box<dyn ScreenWidget>),
+    Field(Box<TextField>),
 }
 
 fn add_all(widgets: &mut dyn ScreenWidgets, built: Vec<Built>) {
     for item in built {
         match item {
-            Built::Button(button) => widgets.add_button(button),
-            Built::Cycle(cycle) => widgets.add_widget(Box::new(cycle)),
-            Built::Label(label) => widgets.add_widget(Box::new(label)),
-            Built::Field(field) => widgets.add_text_field(field),
+            Built::Button(button) => widgets.add_button(*button),
+            Built::Widget(widget) => widgets.add_widget(widget),
+            Built::Field(field) => widgets.add_text_field(*field),
         };
     }
 }
@@ -273,7 +271,7 @@ fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Bu
         Row::Setting(key) => {
             let key = *key;
             let Some(meta) = ctx.keys.meta.get(&key) else {
-                return Built::Label(StringWidget::new(rect, Text::literal("")));
+                return Built::Widget(Box::new(StringWidget::new(rect, Text::literal(""))));
             };
             let label = translate(host, &meta.label);
             let mut cycle = match &meta.options {
@@ -298,7 +296,7 @@ fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Bu
             if let Some(tooltip) = &meta.tooltip {
                 cycle = cycle.tooltip(WidgetTooltip::new(Text::translate(tooltip.clone(), vec![])));
             }
-            Built::Cycle(cycle)
+            Built::Widget(Box::new(cycle))
         }
         Row::Listed { movement, name } => {
             let movement = *movement;
@@ -320,8 +318,8 @@ fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Bu
             let text = format!("{} {name}", translate(host, label));
             let shared = Arc::clone(&ctx.shared);
             let name = name.clone();
-            Built::Cycle(
-                on_off_cycle(host, rect, &text, on).on_change(move |index, host| {
+            Built::Widget(Box::new(on_off_cycle(host, rect, &text, on).on_change(
+                move |index, host| {
                     {
                         let mut rt = lock(&shared);
                         let map = if movement {
@@ -335,14 +333,14 @@ fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Bu
                         }
                     }
                     flush(host, &shared);
-                }),
-            )
+                },
+            )))
         }
         Row::Extra(name) => {
             let text = format!("{} {name}", translate(host, "config.invmove.list.remove"));
             let ctx = ctx.clone();
             let name = name.clone();
-            Built::Button(Button::new(
+            Built::Button(Box::new(Button::new(
                 rect,
                 Text::literal(text),
                 move |_state, host| {
@@ -354,7 +352,7 @@ fn row_widget(host: &dyn ClientHost, ctx: &Ctx, rect: [f32; 4], row: &Row) -> Bu
                     flush(host, &ctx.shared);
                     rebuild(host, &ctx);
                 },
-            ))
+            )))
         }
     }
 }
@@ -371,17 +369,17 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
     let page = ui.page.min(pages - 1);
     let mut built = Vec::new();
 
-    built.push(Built::Label(
+    built.push(Built::Widget(Box::new(
         StringWidget::new(
             [0.0, 10.0, size[0], 10.0],
             Text::translate("config.invmove.screen.title", vec![]),
         )
         .centered(true),
-    ));
+    )));
 
     for (index, key) in TABS.iter().enumerate() {
         let ctx = ctx.clone();
-        built.push(Built::Button(
+        built.push(Built::Button(Box::new(
             Button::new(
                 layout.tab_rect(index),
                 Text::translate(*key, vec![]),
@@ -394,7 +392,7 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
                 },
             )
             .active(index != ui.tab),
-        ));
+        )));
     }
 
     for (slot, row) in rows
@@ -406,13 +404,13 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
         built.push(row_widget(host, ctx, layout.row_rect(slot), row));
     }
     if rows.is_empty() {
-        built.push(Built::Label(
+        built.push(Built::Widget(Box::new(
             StringWidget::new(
                 [layout.content_x, TOP + 6.0, layout.content_w, 10.0],
                 Text::translate("config.invmove.list.empty", vec![]),
             )
             .color(MUTED),
-        ));
+        )));
     }
     if pages > 1 {
         for (rect, key, next) in [
@@ -420,7 +418,7 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
             (layout.next_rect(), "config.invmove.page.next", true),
         ] {
             let ctx = ctx.clone();
-            built.push(Built::Button(Button::new(
+            built.push(Built::Button(Box::new(Button::new(
                 rect,
                 Text::translate(key, vec![]),
                 move |_state, host| {
@@ -434,9 +432,9 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
                     }
                     rebuild(host, &ctx);
                 },
-            )));
+            ))));
         }
-        built.push(Built::Label(
+        built.push(Built::Widget(Box::new(
             StringWidget::new(
                 [
                     layout.content_x + PAGER_BUTTON_W,
@@ -448,12 +446,12 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
             )
             .color(MUTED)
             .centered(true),
-        ));
+        )));
     }
 
     let middle = (size[0] / 2.0 - 100.0).floor();
     let field_ctx = ctx.clone();
-    built.push(Built::Field(
+    built.push(Built::Field(Box::new(
         TextField::new([middle, size[1] - 52.0, 200.0, 20.0], 64)
             .hint(Text::translate("config.invmove.extra_key.hint", vec![]))
             .on_submit(move |text, host| {
@@ -463,12 +461,12 @@ fn build(host: &dyn ClientHost, ctx: &Ctx) -> Vec<Built> {
                     rebuild(host, &field_ctx);
                 }
             }),
-    ));
-    built.push(Built::Button(Button::new(
+    )));
+    built.push(Built::Button(Box::new(Button::new(
         [middle, size[1] - 28.0, 200.0, 20.0],
         Text::translate("gui.done", vec![]),
         |_state, host| host.mod_screen_close(MOD_ID),
-    )));
+    ))));
     built
 }
 
