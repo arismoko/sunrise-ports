@@ -1885,7 +1885,7 @@ impl Hooks for Mod {
     /// The terminal's search field, typed straight into the screen: the keys don't reach the chest screen.
     fn screen_char_typed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         if !host.screen_title().is_some_and(|t| is_terminal_title(&t)) || event.c.is_control() {
@@ -1901,7 +1901,7 @@ impl Hooks for Mod {
 
     fn screen_key_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         let title = host.screen_title();

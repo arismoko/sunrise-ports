@@ -750,6 +750,7 @@ impl Hooks for Mod {
             GeneralSavePolicy::NoSave,
             false,
             false,
+            false,
             None,
             10,
             20,
