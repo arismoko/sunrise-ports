@@ -394,14 +394,12 @@ impl Hooks for ArmorHud {
         );
     }
 
-    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+    fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
         if event.screen.mod_screen != Some(MOD_ID) {
             return;
         }
         let rect = event.screen.rect;
-        event
-            .widgets
-            .add_widget(Box::new(screen::ConfigScreen::new([rect[2], rect[3]])));
+        screen::mount(host, &mut *event.widgets, [rect[2], rect[3]]);
     }
 
     fn hotbar_attack_indicator_progress(

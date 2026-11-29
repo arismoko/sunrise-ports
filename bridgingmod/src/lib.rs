@@ -24,8 +24,7 @@ use mod_api::{
     HostBlockStates, HostSide, InteractionAttempt, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ItemKey, KeyConflictContext, KeyRegistration, LevelRef,
     ModKeyMappingRef, PlayerRef, Registrar, RegistrationContext, RenderGuiPostEvent,
-    ScreenInitPostEvent, ScreenRenderPostEvent, SettingChangedEvent, SettingValue,
-    SubmitCustomGeometryEvent, Text,
+    ScreenInitPostEvent, SettingChangedEvent, SettingValue, SubmitCustomGeometryEvent, Text,
 };
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -220,14 +219,13 @@ impl Hooks for BridgingMod {
             return;
         }
         let keys = self.lock().keys.clone();
-        screen::mount(event.widgets, event.screen.rect, &self.screen_tab, &keys);
-    }
-
-    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if event.screen.mod_screen != Some(MOD_ID) {
-            return;
-        }
-        screen::render_title(host, event.draw);
+        screen::mount(
+            host,
+            &mut *event.widgets,
+            event.screen.rect,
+            &self.screen_tab,
+            &keys,
+        );
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {

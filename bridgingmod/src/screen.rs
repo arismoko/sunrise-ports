@@ -2,10 +2,20 @@
 //! (`Registrar::register_config_screen`). One tab per original YACL category; every row edits a
 //! registered setting through its owner-bound key, so the screen, Options > Mods and
 //! `config/bridgingmod.toml` stay in step.
+//!
+//! The screen is made of standard widgets: a `Button` per tab and for Done, a `Checkbox` per
+//! toggle, a `CycleButton` per choice, a `Slider` per range (three for a colour, beside a swatch)
+//! and a `StringWidget` for the title and the colour label. Each tab is one page that fits the
+//! window with no scrolling, so a tab press clears the mounted widgets and mounts the next page.
+//! A scrolling list of interactive rows waits for `ScrollPanel`/`SelectionList` row widgets
+//! (sunrise#7273).
 
 use crate::config::{MOD_ID, RegisteredSetting, SettingKeys, TAB_LABELS};
-use mod_api::client::widgets::{Button, ScreenWidget, ScreenWidgets};
-use mod_api::{ClientHost, DrawContext, SettingKind, SettingSpec, SettingValue, Text};
+use mod_api::client::widgets::{
+    Button, Checkbox, CycleButton, ScreenWidgetId, ScreenWidgets, Slider, StringWidget,
+    WidgetTooltip,
+};
+use mod_api::{ClientHost, SettingKey, SettingKind, SettingValue, Text};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,75 +23,26 @@ const COLUMN_WIDTH: f32 = 300.0;
 const ROW_HEIGHT: f32 = 20.0;
 const COLOR_ROW_HEIGHT: f32 = 38.0;
 const ROW_GAP: f32 = 4.0;
+const TITLE_Y: f32 = 10.0;
 const TAB_BAR_Y: f32 = 24.0;
 const CONTENT_TOP: f32 = 54.0;
 const SWATCH_WIDTH: f32 = 20.0;
+const DONE_WIDTH: f32 = 200.0;
+const DONE_BOTTOM_MARGIN: f32 = 28.0;
+/// The glyphs of the colour swatch, tinted with the setting's colour.
+const SWATCH_GLYPHS: &str = "\u{2588}\u{2588}";
 
-const BORDER: u32 = 0xFF00_0000;
-const BORDER_HIGHLIGHT: u32 = 0xFFFF_FFFF;
-const FILL: u32 = 0xFF30_3030;
-const FILL_HOVER: u32 = 0xFF3C_3C3C;
-const FILL_SELECTED: u32 = 0xFF50_5050;
-const SLIDER_FILL: u32 = 0xFF4A_6FB5;
-const TEXT: u32 = 0xFFFF_FFFF;
-
-fn translated(host: &dyn ClientHost, key: &str) -> String {
-    host.translate(key).unwrap_or_else(|| key.to_owned())
+/// One mounted config screen: the window it was built for, the tab showing and the settings.
+struct Page {
+    size: [f32; 2],
+    tab: Arc<AtomicUsize>,
+    settings: SettingKeys,
 }
 
-fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
-    point[0] >= rect[0]
-        && point[0] < rect[0] + rect[2]
-        && point[1] >= rect[1]
-        && point[1] < rect[1] + rect[3]
-}
-
-fn draw_frame(draw: &mut dyn DrawContext, rect: [f32; 4], fill: u32, highlighted: bool) {
-    let [x, y, w, h] = rect;
-    draw.fill(
-        rect,
-        if highlighted {
-            BORDER_HIGHLIGHT
-        } else {
-            BORDER
-        },
-    );
-    draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], fill);
-}
-
-fn draw_centered(draw: &mut dyn DrawContext, text: &str, rect: [f32; 4]) {
-    let [x, y, w, h] = rect;
-    let width = draw.text_width(text);
-    draw.text(
-        text,
-        [
-            x + ((w - width) / 2.0).floor(),
-            y + ((h - 8.0) / 2.0).floor(),
-        ],
-        TEXT,
-        true,
-    );
-}
-
-/// The fraction of `rect`'s inner width that `mouse_x` points at, from 0 to 1.
-fn fraction_at(rect: [f32; 4], mouse_x: f32) -> f64 {
-    f64::from(((mouse_x - rect[0] - 1.0) / (rect[2] - 2.0).max(1.0)).clamp(0.0, 1.0))
-}
-
-fn snap(min: f64, max: f64, step: f64, raw: f64) -> f64 {
-    let snapped = if step.is_finite() && step > 0.0 {
-        min + ((raw - min) / step).round() * step
-    } else {
-        raw
-    };
-    snapped.clamp(min, max)
-}
-
-fn format_range(value: f64, step: f64) -> String {
-    if step >= 1.0 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.2}")
+impl Page {
+    /// The left edge of the content column.
+    fn column_x(&self) -> f32 {
+        (self.size[0] / 2.0 - COLUMN_WIDTH / 2.0).floor()
     }
 }
 
@@ -92,416 +53,166 @@ fn row_height(kind: &SettingKind) -> f32 {
     }
 }
 
-/// The tab strip: one segment per `TAB_LABELS` entry.
-struct TabBar {
-    rect: [f32; 4],
-    tab: Arc<AtomicUsize>,
+/// The top of each row of a page with the given row `heights`, stacked from the content top.
+fn stack_rows(heights: &[f32]) -> Vec<f32> {
+    let mut y = CONTENT_TOP;
+    heights
+        .iter()
+        .map(|height| {
+            let top = y;
+            y += height + ROW_GAP;
+            top
+        })
+        .collect()
 }
 
-impl TabBar {
-    fn segment(&self, index: usize) -> [f32; 4] {
-        let width = self.rect[2] / TAB_LABELS.len() as f32;
-        [
-            self.rect[0] + width * index as f32,
-            self.rect[1],
-            width,
-            self.rect[3],
-        ]
-    }
+/// A tab segment of the strip `[x, TAB_BAR_Y, COLUMN_WIDTH, ROW_HEIGHT]`.
+fn tab_rect(x: f32, index: usize) -> [f32; 4] {
+    let width = COLUMN_WIDTH / TAB_LABELS.len() as f32;
+    [x + width * index as f32, TAB_BAR_Y, width, ROW_HEIGHT]
 }
 
-impl ScreenWidget for TabBar {
-    fn bounds(&self) -> [f32; 4] {
-        self.rect
-    }
+/// The `[x, y, w, h]` of colour channel `index` (0 red, 1 green, 2 blue) in a colour row.
+fn channel_rect(row: [f32; 4], index: usize) -> [f32; 4] {
+    let [x, y, w, h] = row;
+    let track = w - SWATCH_WIDTH - ROW_GAP;
+    let width = (track - 2.0 * ROW_GAP) / 3.0;
+    [
+        x + (width + ROW_GAP) * index as f32,
+        y + h - ROW_HEIGHT,
+        width,
+        ROW_HEIGHT,
+    ]
+}
 
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        mouse: [f32; 2],
-        _hovered: bool,
-        focused: bool,
-        _partial_tick: f32,
-    ) {
-        let selected = self.tab.load(Ordering::Relaxed);
-        for (index, label) in TAB_LABELS.iter().enumerate() {
-            let rect = self.segment(index);
-            let fill = if index == selected {
-                FILL_SELECTED
-            } else if contains(rect, mouse) {
-                FILL_HOVER
-            } else {
-                FILL
-            };
-            draw_frame(draw, rect, fill, index == selected && focused);
-            draw_centered(draw, &translated(host, label), rect);
-        }
-    }
+fn channel_shift(index: usize) -> u32 {
+    16 - 8 * index as u32
+}
 
-    fn mouse_clicked(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-        _double_click: bool,
-    ) -> bool {
-        if button != 0 {
-            return false;
-        }
-        match (0..TAB_LABELS.len()).find(|index| contains(self.segment(*index), mouse)) {
-            Some(index) => {
-                self.tab.store(index, Ordering::Relaxed);
-                true
-            }
-            None => false,
-        }
-    }
+/// `rgb` with channel `index` set to `level` (0 to 255), without alpha.
+fn with_channel(rgb: u32, index: usize, level: f64) -> u32 {
+    let shift = channel_shift(index);
+    let level = level.round().clamp(0.0, 255.0) as u32;
+    ((rgb & !(0xFF << shift)) | (level << shift)) & 0x00FF_FFFF
+}
 
-    fn key_pressed(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        key: &str,
-        _repeat: bool,
-        _modifiers: u32,
-    ) -> bool {
-        let current = self.tab.load(Ordering::Relaxed);
-        let next = match key {
-            "key.keyboard.left" => current.saturating_sub(1),
-            "key.keyboard.right" => (current + 1).min(TAB_LABELS.len() - 1),
-            _ => return false,
-        };
-        self.tab.store(next, Ordering::Relaxed);
-        true
+fn format_range(value: f64, step: f64) -> String {
+    if step >= 1.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
     }
 }
 
-/// One setting row, shown only while its tab is selected: a cycling button for toggles and
-/// choices, a slider for ranges, and a three-channel colour picker with a swatch for colours.
-struct SettingRow {
-    rect: [f32; 4],
-    tab_index: usize,
-    tab: Arc<AtomicUsize>,
-    setting: RegisteredSetting,
-    /// The slider (or colour channel) a held mouse button is dragging.
-    dragging: Option<usize>,
+/// A slider value with the float noise of snapping removed.
+fn clean(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
 }
 
-impl SettingRow {
-    fn spec(&self) -> &SettingSpec {
-        &self.setting.spec
-    }
-
-    /// The colour row's `[x, y, w, h]` for channel `index` (0 red, 1 green, 2 blue).
-    fn channel_rect(&self, index: usize) -> [f32; 4] {
-        let [x, y, w, h] = self.rect;
-        let track = w - SWATCH_WIDTH - ROW_GAP;
-        let width = (track - 2.0 * ROW_GAP) / 3.0;
-        [
-            x + (width + ROW_GAP) * index as f32,
-            y + h - ROW_HEIGHT,
-            width,
-            ROW_HEIGHT,
-        ]
-    }
-
-    fn channel_shift(index: usize) -> u32 {
-        16 - 8 * index as u32
-    }
-
-    fn cycle(&self, host: &mut dyn ClientHost, backwards: bool) {
-        let Ok(current) = host.setting(self.setting.key) else {
-            return;
-        };
-        let next = match (&self.spec().kind, current) {
-            (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => SettingValue::Toggle(!on),
-            (SettingKind::Choice { options, .. }, SettingValue::Choice(index))
-                if !options.is_empty() =>
-            {
-                let count = options.len();
-                let index = index % count;
-                SettingValue::Choice(if backwards {
-                    (index + count - 1) % count
-                } else {
-                    (index + 1) % count
-                })
-            }
-            _ => return,
-        };
-        let _ = host.set_setting(self.setting.key, next);
-    }
-
-    fn drag_to(&self, host: &mut dyn ClientHost, mouse_x: f32) {
-        match (&self.spec().kind, self.dragging) {
-            (SettingKind::Range { min, max, step, .. }, Some(_)) => {
-                let raw = min + fraction_at(self.rect, mouse_x) * (max - min);
-                let _ = host.set_setting(
-                    self.setting.key,
-                    SettingValue::Range(snap(*min, *max, *step, raw)),
-                );
-            }
-            (SettingKind::Color { .. }, Some(channel)) if channel < 3 => {
-                let Ok(rgb) = host.setting_color(self.setting.key) else {
-                    return;
-                };
-                let shift = Self::channel_shift(channel);
-                let level =
-                    (fraction_at(self.channel_rect(channel), mouse_x) * 255.0).round() as u32;
-                let next = (rgb & !(0xFF << shift)) | (level << shift);
-                let _ = host.set_setting(self.setting.key, SettingValue::Color(next & 0x00FF_FFFF));
-            }
-            _ => {}
-        }
-    }
-
-    fn render_color(
-        &self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        rgb: u32,
-        hovered: bool,
-    ) {
-        let [x, y, w, _] = self.rect;
-        let label = format!(
-            "{}: #{:06x}",
-            translated(host, &self.spec().label),
-            rgb & 0x00FF_FFFF
-        );
-        draw.text(&label, [x + 2.0, y + 2.0], TEXT, true);
-        for (channel, tint) in [0xFFCC_3333_u32, 0xFF33_CC33, 0xFF33_66CC]
-            .into_iter()
-            .enumerate()
-        {
-            let rect = self.channel_rect(channel);
-            draw_frame(draw, rect, if hovered { FILL_HOVER } else { FILL }, false);
-            let level = f64::from((rgb >> Self::channel_shift(channel)) & 0xFF) / 255.0;
-            draw.fill(
-                [
-                    rect[0] + 1.0,
-                    rect[1] + 1.0,
-                    (rect[2] - 2.0) * level as f32,
-                    rect[3] - 2.0,
-                ],
-                tint,
-            );
-        }
-        let swatch = [
-            x + w - SWATCH_WIDTH,
-            self.rect[1] + self.rect[3] - ROW_HEIGHT,
-            SWATCH_WIDTH,
-            ROW_HEIGHT,
-        ];
-        draw_frame(draw, swatch, 0xFF00_0000 | (rgb & 0x00FF_FFFF), false);
-    }
-
-    fn render_button(
-        &self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        value: SettingValue,
-        highlighted: bool,
-        hovered: bool,
-    ) {
-        draw_frame(
-            draw,
-            self.rect,
-            if hovered { FILL_HOVER } else { FILL },
-            highlighted,
-        );
-        let shown = match (&self.spec().kind, value) {
-            (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => {
-                if on {
-                    host.translate("options.on")
-                        .unwrap_or_else(|| "ON".to_owned())
-                } else {
-                    host.translate("options.off")
-                        .unwrap_or_else(|| "OFF".to_owned())
-                }
-            }
-            (SettingKind::Choice { options, .. }, SettingValue::Choice(index)) => options
-                .get(index)
-                .map(|option| translated(host, option))
-                .unwrap_or_default(),
-            (SettingKind::Range { min, max, step, .. }, SettingValue::Range(number)) => {
-                let [x, y, w, h] = self.rect;
-                let fraction = ((number - min) / (max - min)).clamp(0.0, 1.0) as f32;
-                draw.fill(
-                    [x + 1.0, y + 1.0, (w - 2.0) * fraction, h - 2.0],
-                    SLIDER_FILL,
-                );
-                format_range(number, *step)
-            }
-            _ => String::new(),
-        };
-        let label = format!("{}: {shown}", translated(host, &self.spec().label));
-        draw_centered(draw, &label, self.rect);
-    }
+fn label_of(setting: &RegisteredSetting) -> Text {
+    Text::translate(setting.spec.label.clone(), Vec::new())
 }
 
-impl ScreenWidget for SettingRow {
-    fn bounds(&self) -> [f32; 4] {
-        self.rect
-    }
-
-    fn visible(&self) -> bool {
-        self.tab.load(Ordering::Relaxed) == self.tab_index
-    }
-
-    fn render(
-        &mut self,
-        host: &dyn ClientHost,
-        draw: &mut dyn DrawContext,
-        mouse: [f32; 2],
-        hovered: bool,
-        focused: bool,
-        _partial_tick: f32,
-    ) {
-        if let Ok(value) = host.setting(self.setting.key) {
-            match (&self.spec().kind, value) {
-                (SettingKind::Color { .. }, SettingValue::Color(rgb)) => {
-                    self.render_color(host, draw, rgb, hovered);
-                }
-                _ => self.render_button(host, draw, value, hovered || focused, hovered),
-            }
-        }
-        if hovered && let Some(tooltip) = &self.spec().tooltip {
-            let _ = draw.gui_tooltip(&[Text::translate(tooltip.clone(), Vec::new())], mouse);
-        }
-    }
-
-    fn mouse_clicked(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-        _double_click: bool,
-    ) -> bool {
-        match self.spec().kind {
-            SettingKind::Range { .. } if button == 0 => {
-                self.dragging = Some(0);
-                self.drag_to(host, mouse[0]);
-                true
-            }
-            SettingKind::Color { .. } if button == 0 => {
-                let Some(channel) = (0..3).find(|index| contains(self.channel_rect(*index), mouse))
-                else {
-                    return false;
-                };
-                self.dragging = Some(channel);
-                self.drag_to(host, mouse[0]);
-                true
-            }
-            SettingKind::Toggle { .. } | SettingKind::Choice { .. }
-                if button == 0 || button == 1 =>
-            {
-                self.cycle(host, button == 1);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn mouse_dragged(
-        &mut self,
-        host: &mut dyn ClientHost,
-        mouse: [f32; 2],
-        button: i32,
-        _delta: [f32; 2],
-        _modifiers: u32,
-    ) -> bool {
-        if button != 0 || self.dragging.is_none() {
-            return false;
-        }
-        self.drag_to(host, mouse[0]);
-        true
-    }
-
-    fn mouse_released(
-        &mut self,
-        _host: &mut dyn ClientHost,
-        _mouse: [f32; 2],
-        button: i32,
-        _modifiers: u32,
-    ) -> bool {
-        button == 0 && self.dragging.take().is_some()
-    }
-
-    fn key_pressed(
-        &mut self,
-        host: &mut dyn ClientHost,
-        key: &str,
-        _repeat: bool,
-        _modifiers: u32,
-    ) -> bool {
-        match (&self.spec().kind, key) {
-            (
-                SettingKind::Toggle { .. } | SettingKind::Choice { .. },
-                "key.keyboard.enter" | "key.keyboard.space",
-            ) => {
-                self.cycle(host, false);
-                true
-            }
-            (
-                SettingKind::Range { min, max, step, .. },
-                "key.keyboard.left" | "key.keyboard.right",
-            ) => {
-                let Ok(number) = host.setting_f64(self.setting.key) else {
-                    return false;
-                };
-                let direction = if key == "key.keyboard.left" {
-                    -1.0
-                } else {
-                    1.0
-                };
-                let _ = host.set_setting(
-                    self.setting.key,
-                    SettingValue::Range(snap(*min, *max, *step, number + direction * step)),
-                );
-                true
-            }
-            _ => false,
-        }
-    }
+/// "Label: value", as vanilla's options screen shows a control.
+fn labelled(setting: &RegisteredSetting, value: Text) -> Text {
+    label_of(setting).append(Text::literal(": ")).append(value)
 }
 
-/// Mount the tab strip, every setting row and the Done button on the open config screen.
+fn tooltip_of(setting: &RegisteredSetting) -> Option<WidgetTooltip> {
+    setting
+        .spec
+        .tooltip
+        .as_ref()
+        .map(|key| WidgetTooltip::new(Text::translate(key.clone(), Vec::new())))
+}
+
+/// The settings of `tab` with their live values.
+fn snapshot(
+    host: &dyn ClientHost,
+    page: &Page,
+    tab: usize,
+) -> Vec<(RegisteredSetting, SettingValue)> {
+    page.settings
+        .iter()
+        .filter(|setting| setting.tab == tab)
+        .filter_map(|setting| {
+            let value = host.setting(setting.key).ok()?;
+            Some((setting.clone(), value))
+        })
+        .collect()
+}
+
+/// Mount the title, tab strip, the open tab's rows and the Done button on the open config screen.
 pub fn mount(
+    host: &dyn ClientHost,
     widgets: &mut dyn ScreenWidgets,
     screen_rect: [f32; 4],
     tab: &Arc<AtomicUsize>,
     settings: &SettingKeys,
 ) {
-    let [_, _, width, height] = screen_rect;
-    let x = (width / 2.0 - COLUMN_WIDTH / 2.0).floor();
-
-    widgets.add_widget(Box::new(TabBar {
-        rect: [x, TAB_BAR_Y, COLUMN_WIDTH, ROW_HEIGHT],
+    let page = Arc::new(Page {
+        size: [screen_rect[2], screen_rect[3]],
         tab: Arc::clone(tab),
-    }));
+        settings: settings.clone(),
+    });
+    let shown = page.tab.load(Ordering::Relaxed).min(TAB_LABELS.len() - 1);
+    let rows = snapshot(host, &page, shown);
+    build(widgets, &page, shown, &rows);
+}
 
-    let mut next_y = [CONTENT_TOP; TAB_LABELS.len()];
-    for setting in settings.iter() {
-        let Some(y) = next_y.get_mut(setting.tab) else {
-            continue;
-        };
-        let row = row_height(&setting.spec.kind);
-        widgets.add_widget(Box::new(SettingRow {
-            rect: [x, *y, COLUMN_WIDTH, row],
-            tab_index: setting.tab,
-            tab: Arc::clone(tab),
-            setting: setting.clone(),
-            dragging: None,
-        }));
-        *y += row + ROW_GAP;
+/// Show tab `index`: clear the page and mount the next one.
+fn show_tab(host: &mut dyn ClientHost, page: &Arc<Page>, index: usize) {
+    page.tab.store(index, Ordering::Relaxed);
+    let rows = snapshot(host, page, index);
+    if let Some(widgets) = host.screen_widgets() {
+        widgets.clear();
+        build(widgets, page, index, &rows);
+    }
+}
+
+fn build(
+    widgets: &mut dyn ScreenWidgets,
+    page: &Arc<Page>,
+    tab: usize,
+    rows: &[(RegisteredSetting, SettingValue)],
+) {
+    let [width, height] = page.size;
+    let x = page.column_x();
+
+    widgets.add_widget(Box::new(
+        StringWidget::new(
+            [0.0, TITLE_Y, width, ROW_HEIGHT / 2.0 + 2.0],
+            Text::translate("config.bridgingmod.title", Vec::new()),
+        )
+        .centered(true),
+    ));
+
+    for (index, label) in TAB_LABELS.iter().enumerate() {
+        let target = Arc::clone(page);
+        let mut button = Button::new(
+            tab_rect(x, index),
+            Text::translate(*label, Vec::new()),
+            move |_state, host| show_tab(host, &target, index),
+        );
+        if index == tab {
+            button = button.override_render_highlighted_sprite(true);
+        }
+        widgets.add_button(button);
+    }
+
+    let heights: Vec<f32> = rows
+        .iter()
+        .map(|(setting, _)| row_height(&setting.spec.kind))
+        .collect();
+    for (((setting, value), top), height) in rows.iter().zip(stack_rows(&heights)).zip(heights) {
+        mount_row(widgets, setting, value, [x, top, COLUMN_WIDTH, height]);
     }
 
     widgets.add_button(Button::new(
         [
-            (width / 2.0 - 100.0).floor(),
-            height - 28.0,
-            200.0,
+            (width / 2.0 - DONE_WIDTH / 2.0).floor(),
+            height - DONE_BOTTOM_MARGIN,
+            DONE_WIDTH,
             ROW_HEIGHT,
         ],
         Text::translate("gui.done", Vec::new()),
@@ -511,17 +222,124 @@ pub fn mount(
     ));
 }
 
-/// Draw the screen title above the tab strip.
-pub fn render_title(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-    let [width, _] = draw.size();
-    let title = translated(host, "config.bridgingmod.title");
-    let text_width = draw.text_width(&title);
-    draw.text(
-        &title,
-        [((width - text_width) / 2.0).floor(), 10.0],
-        TEXT,
-        true,
+fn mount_row(
+    widgets: &mut dyn ScreenWidgets,
+    setting: &RegisteredSetting,
+    value: &SettingValue,
+    rect: [f32; 4],
+) {
+    let key = setting.key;
+    let tooltip = tooltip_of(setting);
+    match (&setting.spec.kind, value) {
+        (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => {
+            let mut checkbox =
+                Checkbox::new(rect, label_of(setting), *on).on_change(move |on, host| {
+                    let _ = host.set_setting(key, SettingValue::Toggle(on));
+                });
+            if let Some(tooltip) = tooltip {
+                checkbox = checkbox.tooltip(tooltip);
+            }
+            widgets.add_widget(Box::new(checkbox));
+        }
+        (SettingKind::Choice { options, .. }, SettingValue::Choice(chosen)) => {
+            let values = options
+                .iter()
+                .map(|option| labelled(setting, Text::translate(option.clone(), Vec::new())))
+                .collect();
+            let mut cycle = CycleButton::new(rect, values);
+            cycle.set_index(*chosen);
+            let mut cycle = cycle.on_change(move |next, host| {
+                let _ = host.set_setting(key, SettingValue::Choice(next));
+            });
+            if let Some(tooltip) = tooltip {
+                cycle = cycle.tooltip(tooltip);
+            }
+            widgets.add_widget(Box::new(cycle));
+        }
+        (SettingKind::Range { min, max, step, .. }, SettingValue::Range(number)) => {
+            let step = *step;
+            let label = label_of(setting);
+            let mut slider = Slider::new(rect, *min, *max, step, *number, label.clone())
+                .label_format(move |value| {
+                    label
+                        .clone()
+                        .append(Text::literal(": "))
+                        .append(Text::literal(format_range(value, step)))
+                })
+                .on_change(move |value, host| {
+                    let _ = host.set_setting(key, SettingValue::Range(clean(value)));
+                });
+            if let Some(tooltip) = tooltip {
+                slider = slider.tooltip(tooltip);
+            }
+            widgets.add_widget(Box::new(slider));
+        }
+        (SettingKind::Color { .. }, SettingValue::Color(rgb)) => {
+            mount_color(widgets, setting, *rgb, rect);
+        }
+        _ => {}
+    }
+}
+
+/// A colour row: the label, a red, a green and a blue slider and a swatch of the result.
+fn mount_color(
+    widgets: &mut dyn ScreenWidgets,
+    setting: &RegisteredSetting,
+    rgb: u32,
+    rect: [f32; 4],
+) {
+    let key = setting.key;
+    let [x, y, w, h] = rect;
+    widgets.add_widget(Box::new(StringWidget::new(
+        [x + 2.0, y, w - 4.0, h - ROW_HEIGHT - 2.0],
+        label_of(setting),
+    )));
+    let swatch = widgets.add_button(
+        Button::inactive(
+            [
+                x + w - SWATCH_WIDTH,
+                y + h - ROW_HEIGHT,
+                SWATCH_WIDTH,
+                ROW_HEIGHT,
+            ],
+            Text::literal(SWATCH_GLYPHS),
+        )
+        .label_text_color(0xFF00_0000 | rgb),
     );
+    for (channel, name) in ["R", "G", "B"].into_iter().enumerate() {
+        let level = f64::from((rgb >> channel_shift(channel)) & 0xFF);
+        let mut slider = Slider::new(
+            channel_rect(rect, channel),
+            0.0,
+            255.0,
+            1.0,
+            level,
+            Text::literal(name),
+        )
+        .on_change(move |level, host| set_channel(host, key, swatch, channel, level));
+        if let Some(tooltip) = tooltip_of(setting) {
+            slider = slider.tooltip(tooltip);
+        }
+        widgets.add_widget(Box::new(slider));
+    }
+}
+
+/// Write channel `channel` of the colour setting `key` and tint its `swatch` to match.
+fn set_channel(
+    host: &mut dyn ClientHost,
+    key: SettingKey,
+    swatch: ScreenWidgetId,
+    channel: usize,
+    level: f64,
+) {
+    let Ok(rgb) = host.setting_color(key) else {
+        return;
+    };
+    let next = with_channel(rgb, channel, level);
+    let _ = host.set_setting(key, SettingValue::Color(next));
+    if let Some(widgets) = host.screen_widgets() {
+        widgets.set_label_text_color(swatch, Some(0xFF00_0000 | next));
+    }
 }
 
 #[cfg(test)]
@@ -529,19 +347,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snap_rounds_to_the_step_and_stays_in_range() {
-        assert_eq!(snap(0.0, 20.0, 1.0, 4.4), 4.0);
-        assert_eq!(snap(0.0, 20.0, 1.0, 99.0), 20.0);
-        assert_eq!(snap(0.0, 1.0, 0.05, -3.0), 0.0);
-        assert_eq!(snap(0.0, 1.0, 0.0, 0.3), 0.3);
+    fn rows_stack_from_the_content_top_with_a_gap() {
+        assert!(stack_rows(&[]).is_empty());
+        assert_eq!(
+            stack_rows(&[ROW_HEIGHT, COLOR_ROW_HEIGHT, ROW_HEIGHT]),
+            [
+                CONTENT_TOP,
+                CONTENT_TOP + ROW_HEIGHT + ROW_GAP,
+                CONTENT_TOP + ROW_HEIGHT + COLOR_ROW_HEIGHT + 2.0 * ROW_GAP
+            ]
+        );
     }
 
     #[test]
-    fn fraction_follows_the_pointer_inside_the_track() {
-        let rect = [10.0, 0.0, 102.0, 20.0];
-        assert_eq!(fraction_at(rect, 0.0), 0.0);
-        assert_eq!(fraction_at(rect, 61.0), 0.5);
-        assert_eq!(fraction_at(rect, 500.0), 1.0);
+    fn colour_rows_are_taller_than_the_rest() {
+        let colour = SettingKind::Color { default: 0 };
+        let toggle = SettingKind::Toggle { default: false };
+        assert_eq!(row_height(&colour), COLOR_ROW_HEIGHT);
+        assert_eq!(row_height(&toggle), ROW_HEIGHT);
+    }
+
+    #[test]
+    fn tabs_split_the_column_edge_to_edge() {
+        let first = tab_rect(10.0, 0);
+        let last = tab_rect(10.0, TAB_LABELS.len() - 1);
+        assert_eq!(first[0], 10.0);
+        assert!((last[0] + last[2] - (10.0 + COLUMN_WIDTH)).abs() < 1e-3);
+        assert_eq!(tab_rect(10.0, 1)[0], first[0] + first[2]);
+    }
+
+    #[test]
+    fn colour_channels_sit_left_of_the_swatch() {
+        let row = [0.0, 100.0, COLUMN_WIDTH, COLOR_ROW_HEIGHT];
+        let blue = channel_rect(row, 2);
+        assert!(blue[0] + blue[2] <= COLUMN_WIDTH - SWATCH_WIDTH);
+        assert_eq!(blue[1] + blue[3], row[1] + row[3]);
+        assert!(channel_rect(row, 0)[0] + channel_rect(row, 0)[2] < channel_rect(row, 1)[0]);
+    }
+
+    #[test]
+    fn colour_channels_pack_red_green_blue() {
+        assert_eq!(channel_shift(0), 16);
+        assert_eq!(channel_shift(1), 8);
+        assert_eq!(channel_shift(2), 0);
+        assert_eq!(with_channel(0x00_0000, 0, 255.0), 0xFF_0000);
+        assert_eq!(with_channel(0x12_3456, 1, 0.0), 0x12_0056);
+        assert_eq!(with_channel(0x12_3456, 2, 999.0), 0x12_34FF);
+        assert_eq!(with_channel(0xFF12_3456, 2, -4.0), 0x12_3400);
     }
 
     #[test]
@@ -551,9 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn colour_channels_pack_red_green_blue() {
-        assert_eq!(SettingRow::channel_shift(0), 16);
-        assert_eq!(SettingRow::channel_shift(1), 8);
-        assert_eq!(SettingRow::channel_shift(2), 0);
+    fn snapping_noise_is_removed() {
+        assert_eq!(clean(0.05 * 3.0), 0.15);
+        assert_eq!(clean(20.0), 20.0);
     }
 }
